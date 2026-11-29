@@ -1,5 +1,16 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Check, ArrowUpRight, Moon, Calendar, MessageSquare, PhoneCall } from 'lucide-react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import {
+  Check,
+  ArrowUpRight,
+  Moon,
+  Calendar,
+  MessageSquare,
+  PhoneCall,
+  Phone,
+  Clock,
+  Sparkles,
+  Users,
+} from 'lucide-react';
 import { AppsianIcon } from './AppsianLogo';
 import { SectionTag } from './SectionTag';
 import { navigate } from '../lib/navigate';
@@ -351,7 +362,11 @@ export const Benefits: React.FC<BenefitsProps> = ({ onBookDemoClick }) => {
 
                   {/* RIGHT COLUMN: Illustration Studio Panel */}
                   <div
-                    className={`w-full lg:w-[54%] h-[280px] sm:h-[300px] lg:h-full rounded-[24px] overflow-hidden relative flex items-center justify-center transition-all duration-600 ease-out ${
+                    className={`w-full lg:w-[54%] ${
+                      i === 3
+                        ? 'min-h-[460px] sm:min-h-[480px] lg:min-h-0 lg:h-full'
+                        : 'h-[280px] sm:h-[300px] lg:h-full'
+                    } rounded-[24px] overflow-hidden relative flex items-center justify-center transition-all duration-600 ease-out ${
                       isCardVisible ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.96]'
                     }`}
                     style={{
@@ -615,76 +630,834 @@ const Card3Mockup: React.FC<{ accent: string; isReducedMotion: boolean }> = ({
 };
 
 /* ========================================================================= */
-/* CARD 4 MOCKUP: Transfer card with ringing indicator + summary pill        */
+/* CARD 4 MOCKUP: Animated Human-First Call-Routing Diagram                  */
 /* ========================================================================= */
+
+type RouteNodeId =
+  | 'customer'
+  | 'hours'
+  | 'team'
+  | 'stays'
+  | 'closed'
+  | 'ai'
+  | 'person'
+  | 'transfer'
+  | 'message';
+
+type RoutePathId =
+  | 'pCustomerToHours'
+  | 'pHoursToTeam'
+  | 'pHoursToClosed'
+  | 'pTeamToStays'
+  | 'pTeamToAi'
+  | 'pClosedToAi'
+  | 'pAiToPerson'
+  | 'pPersonToTransfer'
+  | 'pPersonToMessage';
+
+interface RouteSegmentSpec {
+  pathId: RoutePathId;
+  toNode: RouteNodeId;
+  startT: number;
+  endT: number;
+}
+
+interface ScenarioSpec {
+  id: string;
+  caption: string;
+  durationMs: number;
+  initialNode: RouteNodeId;
+  segments: RouteSegmentSpec[];
+  showToastAfterT: number | null;
+}
+
+const ROUTING_SCENARIOS: ScenarioSpec[] = [
+  {
+    id: 'after-hours-transfer',
+    caption: 'After hours · Caller asks for a person',
+    durationMs: 8600,
+    initialNode: 'customer',
+    segments: [
+      { pathId: 'pCustomerToHours', toNode: 'hours', startT: 0.06, endT: 0.16 },
+      { pathId: 'pHoursToClosed', toNode: 'closed', startT: 0.20, endT: 0.34 },
+      { pathId: 'pClosedToAi', toNode: 'ai', startT: 0.38, endT: 0.52 },
+      { pathId: 'pAiToPerson', toNode: 'person', startT: 0.56, endT: 0.65 },
+      { pathId: 'pPersonToTransfer', toNode: 'transfer', startT: 0.69, endT: 0.82 },
+    ],
+    showToastAfterT: 0.81,
+  },
+  {
+    id: 'open-hours-answered',
+    caption: 'Open hours · Your team answers',
+    durationMs: 6800,
+    initialNode: 'customer',
+    segments: [
+      { pathId: 'pCustomerToHours', toNode: 'hours', startT: 0.08, endT: 0.22 },
+      { pathId: 'pHoursToTeam', toNode: 'team', startT: 0.28, endT: 0.48 },
+      { pathId: 'pTeamToStays', toNode: 'stays', startT: 0.54, endT: 0.74 },
+    ],
+    showToastAfterT: null,
+  },
+  {
+    id: 'open-hours-fallback',
+    caption: 'Open hours · Nobody picks up',
+    durationMs: 8200,
+    initialNode: 'customer',
+    segments: [
+      { pathId: 'pCustomerToHours', toNode: 'hours', startT: 0.06, endT: 0.16 },
+      { pathId: 'pHoursToTeam', toNode: 'team', startT: 0.20, endT: 0.33 },
+      { pathId: 'pTeamToAi', toNode: 'ai', startT: 0.37, endT: 0.52 },
+      { pathId: 'pAiToPerson', toNode: 'person', startT: 0.56, endT: 0.65 },
+      { pathId: 'pPersonToMessage', toNode: 'message', startT: 0.69, endT: 0.82 },
+    ],
+    showToastAfterT: 0.81,
+  },
+];
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+interface MeasuredDiagramGeometry {
+  width: number;
+  height: number;
+  paths: Record<RoutePathId, string>;
+  arrows: Record<RoutePathId, Point>;
+}
+
+function buildRoundedOrthogonalPath(pts: Point[], radius = 10): string {
+  if (pts.length < 2) return '';
+  if (pts.length === 2) {
+    return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+  }
+
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+
+    const dx1 = curr.x - prev.x;
+    const dy1 = curr.y - prev.y;
+    const len1 = Math.hypot(dx1, dy1);
+
+    const dx2 = next.x - curr.x;
+    const dy2 = next.y - curr.y;
+    const len2 = Math.hypot(dx2, dy2);
+
+    if (len1 < 0.5 || len2 < 0.5) {
+      d += ` L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+      continue;
+    }
+
+    const r = Math.min(radius, len1 * 0.48, len2 * 0.48);
+    const sx = curr.x - (dx1 / len1) * r;
+    const sy = curr.y - (dy1 / len1) * r;
+    const ex = curr.x + (dx2 / len2) * r;
+    const ey = curr.y + (dy2 / len2) * r;
+
+    d += ` L ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+  }
+
+  const last = pts[pts.length - 1];
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  return d;
+}
+
 const Card4Mockup: React.FC<{ accent: string; isReducedMotion: boolean }> = ({
-  accent,
   isReducedMotion,
 }) => {
-  return (
-    <div className="relative w-full h-full flex items-center justify-center p-4">
-      <style>{`
-        @keyframes bobCard4 {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-6px); }
+  const panelRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+
+  const customerRef = useRef<HTMLDivElement>(null);
+  const hoursRef = useRef<HTMLDivElement>(null);
+  const teamRef = useRef<HTMLDivElement>(null);
+  const staysRef = useRef<HTMLDivElement>(null);
+  const closedRef = useRef<HTMLDivElement>(null);
+  const aiRef = useRef<HTMLDivElement>(null);
+  const personRef = useRef<HTMLDivElement>(null);
+  const transferRef = useRef<HTMLDivElement>(null);
+  const messageRef = useRef<HTMLDivElement>(null);
+
+  const pathRefs = useRef<Partial<Record<RoutePathId, SVGPathElement | null>>>({});
+  const pulseGroupRef = useRef<SVGGElement>(null);
+
+  const [isInView, setIsInView] = useState(false);
+  const [scenarioIdx, setScenarioIdx] = useState(0);
+  const [activeStage, setActiveStage] = useState(0);
+  const [showToast, setShowToast] = useState(isReducedMotion);
+  const [geometry, setGeometry] = useState<MeasuredDiagramGeometry | null>(null);
+
+  // Measure DOM node boxes to generate mathematically exact SVG paths
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const measure = () => {
+      const nodes = {
+        customer: customerRef.current,
+        hours: hoursRef.current,
+        team: teamRef.current,
+        stays: staysRef.current,
+        closed: closedRef.current,
+        ai: aiRef.current,
+        person: personRef.current,
+        transfer: transferRef.current,
+        message: messageRef.current,
+      };
+
+      if (Object.values(nodes).some((el) => !el)) return;
+
+      const cRect = canvas.getBoundingClientRect();
+      if (cRect.width < 10 || cRect.height < 10) return;
+
+      const box = (el: HTMLDivElement) => {
+        const r = el.getBoundingClientRect();
+        return {
+          left: r.left - cRect.left,
+          right: r.right - cRect.left,
+          top: r.top - cRect.top,
+          bottom: r.bottom - cRect.top,
+          width: r.width,
+          height: r.height,
+          cx: r.left - cRect.left + r.width / 2,
+          cy: r.top - cRect.top + r.height / 2,
+        };
+      };
+
+      const bCustomer = box(nodes.customer!);
+      const bHours = box(nodes.hours!);
+      const bTeam = box(nodes.team!);
+      const bStays = box(nodes.stays!);
+      const bClosed = box(nodes.closed!);
+      const bAi = box(nodes.ai!);
+      const bPerson = box(nodes.person!);
+      const bTransfer = box(nodes.transfer!);
+      const bMessage = box(nodes.message!);
+
+      const mergeY = bAi.top - Math.max(9, Math.min(14, (bAi.top - Math.max(bTeam.bottom, bClosed.bottom)) * 0.26));
+      const splitHoursY = bHours.bottom + Math.max(6, (bTeam.top - bHours.bottom) * 0.28);
+      const splitPersonY = bPerson.bottom + Math.max(6, (bTransfer.top - bPerson.bottom) * 0.34);
+
+      const teamLeftExitX = Math.max(bTeam.left + 16, Math.min(bTeam.cx - 8, bStays.cx));
+      const teamRightExitX = bTeam.left + bTeam.width * 0.78;
+      const aiLeftEntryX = bAi.cx - Math.min(22, bAi.width * 0.14);
+      const aiRightEntryX = bAi.cx + Math.min(22, bAi.width * 0.14);
+
+      const ptsCustomerToHours: Point[] = [
+        { x: bCustomer.cx, y: bCustomer.bottom },
+        { x: bHours.cx, y: bHours.top - 1 },
+      ];
+      const ptsHoursToTeam: Point[] = [
+        { x: bHours.cx - 8, y: bHours.bottom },
+        { x: bHours.cx - 8, y: splitHoursY },
+        { x: bTeam.cx, y: splitHoursY },
+        { x: bTeam.cx, y: bTeam.top - 1 },
+      ];
+      const ptsHoursToClosed: Point[] = [
+        { x: bHours.cx + 8, y: bHours.bottom },
+        { x: bHours.cx + 8, y: splitHoursY },
+        { x: bClosed.cx, y: splitHoursY },
+        { x: bClosed.cx, y: bClosed.top - 1 },
+      ];
+      const ptsTeamToStays: Point[] = [
+        { x: teamLeftExitX, y: bTeam.bottom },
+        ...(Math.abs(teamLeftExitX - bStays.cx) < 1.5
+          ? [{ x: teamLeftExitX, y: bStays.top - 1 }]
+          : [
+              { x: teamLeftExitX, y: bTeam.bottom + Math.max(5, (bStays.top - bTeam.bottom) * 0.32) },
+              { x: bStays.cx, y: bTeam.bottom + Math.max(5, (bStays.top - bTeam.bottom) * 0.32) },
+              { x: bStays.cx, y: bStays.top - 1 },
+            ]),
+      ];
+      const ptsTeamToAi: Point[] = [
+        { x: teamRightExitX, y: bTeam.bottom },
+        { x: teamRightExitX, y: mergeY },
+        { x: aiLeftEntryX, y: mergeY },
+        { x: aiLeftEntryX, y: bAi.top - 1 },
+      ];
+      const ptsClosedToAi: Point[] = [
+        { x: bClosed.cx, y: bClosed.bottom },
+        { x: bClosed.cx, y: mergeY },
+        { x: aiRightEntryX, y: mergeY },
+        { x: aiRightEntryX, y: bAi.top - 1 },
+      ];
+      const ptsAiToPerson: Point[] = [
+        { x: bAi.cx, y: bAi.bottom },
+        { x: bPerson.cx, y: bPerson.top - 1 },
+      ];
+      const ptsPersonToTransfer: Point[] = [
+        { x: bPerson.cx - 8, y: bPerson.bottom },
+        { x: bPerson.cx - 8, y: splitPersonY },
+        { x: bTransfer.cx, y: splitPersonY },
+        { x: bTransfer.cx, y: bTransfer.top - 1 },
+      ];
+      const ptsPersonToMessage: Point[] = [
+        { x: bPerson.cx + 8, y: bPerson.bottom },
+        { x: bPerson.cx + 8, y: splitPersonY },
+        { x: bMessage.cx, y: splitPersonY },
+        { x: bMessage.cx, y: bMessage.top - 1 },
+      ];
+
+      const next: MeasuredDiagramGeometry = {
+        width: cRect.width,
+        height: cRect.height,
+        paths: {
+          pCustomerToHours: buildRoundedOrthogonalPath(ptsCustomerToHours, 8),
+          pHoursToTeam: buildRoundedOrthogonalPath(ptsHoursToTeam, 9),
+          pHoursToClosed: buildRoundedOrthogonalPath(ptsHoursToClosed, 9),
+          pTeamToStays: buildRoundedOrthogonalPath(ptsTeamToStays, 8),
+          pTeamToAi: buildRoundedOrthogonalPath(ptsTeamToAi, 10),
+          pClosedToAi: buildRoundedOrthogonalPath(ptsClosedToAi, 10),
+          pAiToPerson: buildRoundedOrthogonalPath(ptsAiToPerson, 8),
+          pPersonToTransfer: buildRoundedOrthogonalPath(ptsPersonToTransfer, 9),
+          pPersonToMessage: buildRoundedOrthogonalPath(ptsPersonToMessage, 9),
+        },
+        arrows: {
+          pCustomerToHours: ptsCustomerToHours[ptsCustomerToHours.length - 1],
+          pHoursToTeam: ptsHoursToTeam[ptsHoursToTeam.length - 1],
+          pHoursToClosed: ptsHoursToClosed[ptsHoursToClosed.length - 1],
+          pTeamToStays: ptsTeamToStays[ptsTeamToStays.length - 1],
+          pTeamToAi: ptsTeamToAi[ptsTeamToAi.length - 1],
+          pClosedToAi: ptsClosedToAi[ptsClosedToAi.length - 1],
+          pAiToPerson: ptsAiToPerson[ptsAiToPerson.length - 1],
+          pPersonToTransfer: ptsPersonToTransfer[ptsPersonToTransfer.length - 1],
+          pPersonToMessage: ptsPersonToMessage[ptsPersonToMessage.length - 1],
+        },
+      };
+
+      setGeometry((prev) => {
+        if (
+          prev &&
+          Math.abs(prev.width - next.width) < 0.5 &&
+          Math.abs(prev.height - next.height) < 0.5 &&
+          prev.paths.pClosedToAi === next.paths.pClosedToAi &&
+          prev.paths.pPersonToTransfer === next.paths.pPersonToTransfer
+        ) {
+          return prev;
         }
-        @keyframes ringPulse {
-          0% { transform: scale(0.95); opacity: 0.8; }
-          100% { transform: scale(1.6); opacity: 0; }
+        return next;
+      });
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(canvas);
+    window.addEventListener('resize', measure);
+
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
+  // Observe card panel visibility to run animation only while visible
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        setIsInView(entry.isIntersecting);
+      },
+      { threshold: 0.2 }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  // 60fps SVG pulse dot motion with discrete milestone updates (~5/scenario)
+  useEffect(() => {
+    if (isReducedMotion) {
+      setScenarioIdx(0);
+      setActiveStage(ROUTING_SCENARIOS[0].segments.length);
+      setShowToast(true);
+      if (pulseGroupRef.current) {
+        pulseGroupRef.current.setAttribute('opacity', '0');
+      }
+      return;
+    }
+
+    if (!isInView || !geometry) {
+      if (pulseGroupRef.current) {
+        pulseGroupRef.current.setAttribute('opacity', '0');
+      }
+      return;
+    }
+
+    let rafId = 0;
+    let currentIdx = 0;
+    let elapsedInScenario = 0;
+    let lastTimestamp = performance.now();
+    let lastStage = 0;
+    let lastToast = false;
+
+    setScenarioIdx(0);
+    setActiveStage(0);
+    setShowToast(false);
+
+    const tick = (now: number) => {
+      const dt = Math.min(now - lastTimestamp, 80);
+      lastTimestamp = now;
+      elapsedInScenario += dt;
+
+      let scenario = ROUTING_SCENARIOS[currentIdx];
+      if (elapsedInScenario >= scenario.durationMs) {
+        elapsedInScenario = elapsedInScenario % scenario.durationMs;
+        currentIdx = (currentIdx + 1) % ROUTING_SCENARIOS.length;
+        scenario = ROUTING_SCENARIOS[currentIdx];
+        lastStage = -1;
+        lastToast = false;
+        setScenarioIdx(currentIdx);
+        setShowToast(false);
+      }
+
+      const t = elapsedInScenario / scenario.durationMs;
+
+      // Discrete stage progress (only updates React state on milestone crossings)
+      let stage = 0;
+      for (let i = 0; i < scenario.segments.length; i++) {
+        if (t >= scenario.segments[i].endT) {
+          stage = i + 1;
+        }
+      }
+      if (stage !== lastStage) {
+        lastStage = stage;
+        setActiveStage(stage);
+      }
+
+      const nextToast =
+        scenario.showToastAfterT !== null && t >= scenario.showToastAfterT;
+      if (nextToast !== lastToast) {
+        lastToast = nextToast;
+        setShowToast(nextToast);
+      }
+
+      // Continuous 60fps DOM transform for glowing pulse dot along active SVG path
+      const pulseEl = pulseGroupRef.current;
+      if (pulseEl) {
+        const activeSeg = scenario.segments.find(
+          (seg) => t >= seg.startT && t <= seg.endT
+        );
+        if (activeSeg) {
+          const pathEl = pathRefs.current[activeSeg.pathId];
+          if (pathEl) {
+            const totalLen = pathEl.getTotalLength();
+            if (totalLen > 1) {
+              const localP = Math.min(
+                1,
+                Math.max(0, (t - activeSeg.startT) / (activeSeg.endT - activeSeg.startT))
+              );
+              const pt = pathEl.getPointAtLength(localP * totalLen);
+              pulseEl.setAttribute(
+                'transform',
+                `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`
+              );
+              pulseEl.setAttribute('opacity', '1');
+            }
+          }
+        } else {
+          pulseEl.setAttribute('opacity', '0');
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isReducedMotion, isInView, geometry]);
+
+  const currentScenario = ROUTING_SCENARIOS[isReducedMotion ? 0 : scenarioIdx];
+
+  // Compute which nodes & paths are currently lit up to 100%
+  const litNodes = new Set<RouteNodeId>([currentScenario.initialNode]);
+  const litPaths = new Set<RoutePathId>();
+
+  const stageLimit = isReducedMotion
+    ? currentScenario.segments.length
+    : activeStage;
+
+  for (let i = 0; i < currentScenario.segments.length; i++) {
+    const seg = currentScenario.segments[i];
+    if (i < stageLimit) {
+      litPaths.add(seg.pathId);
+      litNodes.add(seg.toNode);
+    } else if (i === stageLimit && !isReducedMotion) {
+      // Light up current traveling line segment immediately
+      litPaths.add(seg.pathId);
+    }
+  }
+
+  const isTransferActive = litNodes.has('transfer');
+
+  const nodeCardClass = (active: boolean, extra = '') =>
+    `relative z-10 rounded-[13px] sm:rounded-[14px] transition-all duration-350 border ${
+      active
+        ? 'opacity-100 border-[#7C3AED]/45 shadow-[0_10px_24px_rgba(124,58,237,0.13)]'
+        : 'opacity-[0.48] border-[#14122B]/[0.08] shadow-[0_4px_14px_rgba(60,45,20,0.06)]'
+    } ${extra}`;
+
+  const pillDecisionClass = (active: boolean) =>
+    `relative z-10 inline-flex items-center justify-center rounded-full px-2.5 py-0.5 sm:px-3 sm:py-1 text-[10.5px] sm:text-[11px] font-semibold border transition-all duration-350 ${
+      active
+        ? 'opacity-100 bg-white text-[#14122B] border-[#7C3AED]/45 shadow-[0_6px_16px_rgba(124,58,237,0.12)]'
+        : 'opacity-[0.52] bg-white/95 text-[#14122B] border-[#14122B]/10 shadow-xs'
+    }`;
+
+  const renderPath = (id: RoutePathId) => {
+    if (!geometry) return null;
+    const d = geometry.paths[id];
+    const arrowPt = geometry.arrows[id];
+    const active = litPaths.has(id);
+
+    return (
+      <g
+        key={id}
+        style={{
+          opacity: active ? 1 : 0.45,
+          transition: isReducedMotion ? 'none' : 'opacity 320ms ease',
+        }}
+      >
+        <path
+          ref={(el) => {
+            pathRefs.current[id] = el;
+          }}
+          d={d}
+          fill="none"
+          stroke={active ? '#7C3AED' : '#C9B8F5'}
+          strokeWidth={active ? 2 : 1.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d={`M ${(arrowPt.x - 3.6).toFixed(1)} ${(arrowPt.y - 4.4).toFixed(1)} L ${arrowPt.x.toFixed(1)} ${arrowPt.y.toFixed(1)} L ${(arrowPt.x + 3.6).toFixed(1)} ${(arrowPt.y - 4.4).toFixed(1)}`}
+          fill="none"
+          stroke={active ? '#7C3AED' : '#C9B8F5'}
+          strokeWidth={active ? 1.9 : 1.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </g>
+    );
+  };
+
+  return (
+    <div
+      ref={panelRef}
+      className="relative w-full h-full flex flex-col justify-between px-3 py-2.5 sm:px-5 sm:py-3"
+    >
+      <style>{`
+        @keyframes handoffRingPulse {
+          0% { transform: scale(0.95); opacity: 0.75; }
+          100% { transform: scale(1.65); opacity: 0; }
         }
       `}</style>
 
-      {/* Main "Transfer" Card (width ~290px) */}
-      <div
-        className="w-[280px] sm:w-[290px] bg-white rounded-[22px] p-5 shadow-[0_18px_40px_rgba(60,45,20,0.14)] border border-black/[0.05] flex flex-col items-center text-center relative z-10"
-        style={{
-          animation: isReducedMotion ? 'none' : 'bobCard4 5s ease-in-out infinite',
-        }}
-      >
-        <span className="text-[11px] font-medium text-[#6B7280]">
-          Caller asked for a person
-        </span>
+      {/* Top Scenario Caption Pill */}
+      <div className="relative z-20 flex items-center justify-center shrink-0">
+        <div className="inline-flex items-center gap-2 px-3 py-0.5 sm:py-1 rounded-full bg-white/95 border border-[#7C3AED]/20 shadow-[0_6px_18px_rgba(60,45,20,0.07)]">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#7C3AED] shrink-0" />
+          <span
+            key={currentScenario.id}
+            className="text-[11px] sm:text-[11.5px] font-medium text-[#14122B] whitespace-nowrap"
+          >
+            {currentScenario.caption}
+          </span>
+        </div>
+      </div>
 
-        {/* Animated Ringing Indicator with two expanding rings */}
-        <div className="relative my-4 flex items-center justify-center">
-          {!isReducedMotion && (
-            <>
-              <span
-                className="absolute w-12 h-12 rounded-full border-2 border-[#7C3AED]/40"
-                style={{ animation: 'ringPulse 2s cubic-bezier(0, 0.2, 0.8, 1) infinite' }}
-              />
-              <span
-                className="absolute w-12 h-12 rounded-full border-2 border-[#7C3AED]/30"
-                style={{
-                  animation: 'ringPulse 2s cubic-bezier(0, 0.2, 0.8, 1) infinite 0.6s',
-                }}
-              />
-            </>
+      {/* Main 4-Row Routing Diagram Canvas */}
+      <div
+        ref={canvasRef}
+        className="relative flex-1 w-full max-w-[560px] mx-auto flex flex-col items-center justify-center py-1"
+      >
+        {/* SVG Connectors + Animated Pulse Dot */}
+        {geometry && (
+          <svg
+            width={geometry.width}
+            height={geometry.height}
+            viewBox={`0 0 ${geometry.width} ${geometry.height}`}
+            className="absolute inset-0 pointer-events-none z-0 overflow-visible"
+            aria-hidden="true"
+          >
+            {(
+              [
+                'pCustomerToHours',
+                'pHoursToTeam',
+                'pHoursToClosed',
+                'pTeamToStays',
+                'pTeamToAi',
+                'pClosedToAi',
+                'pAiToPerson',
+                'pPersonToTransfer',
+                'pPersonToMessage',
+              ] as RoutePathId[]
+            ).map(renderPath)}
+
+            {!isReducedMotion && (
+              <g ref={pulseGroupRef} opacity="0">
+                <circle r="7.5" fill="#7C3AED" fillOpacity="0.22" />
+                <circle r="4" fill="#7C3AED" />
+                <circle r="1.6" fill="#FFFFFF" />
+              </g>
+            )}
+          </svg>
+        )}
+
+        {/* ROW 1: Customer calls */}
+        <div
+          ref={customerRef}
+          className={nodeCardClass(
+            litNodes.has('customer'),
+            'bg-white px-3 py-1.5 sm:px-4 sm:py-1.5 flex items-center gap-2.5'
           )}
-          <div className="w-11 h-11 rounded-full bg-[#F5EEFF] text-[#7C3AED] flex items-center justify-center shadow-xs">
-            <PhoneCall size={18} />
+        >
+          <div className="w-6 h-6 rounded-full bg-[#F5EEFF] text-[#7C3AED] flex items-center justify-center shrink-0">
+            <Phone size={12} strokeWidth={2.2} />
+          </div>
+          <div className="text-left">
+            <div className="text-[12px] sm:text-[12.5px] font-semibold text-[#14122B] leading-tight">
+              Customer calls
+            </div>
+            <div className="text-[10.5px] sm:text-[11px] text-[#645E7A] leading-tight mt-0.5">
+              Your existing business number
+            </div>
           </div>
         </div>
 
-        <span className="text-[15px] font-semibold text-[#0B0F19]">
-          Transferring to you…
-        </span>
-        <span className="text-[12px] text-[#4B5563] mt-0.5">
-          Mark · (555) 234-8901
-        </span>
+        {/* SPLIT 1: Business hours? */}
+        <div ref={hoursRef} className={`mt-2 sm:mt-2.5 ${pillDecisionClass(litNodes.has('hours'))}`}>
+          Business hours?
+        </div>
+
+        {/* ROW 2: Open hours | Closed hours */}
+        <div className="w-full grid grid-cols-2 gap-2.5 sm:gap-5 mt-2 sm:mt-2.5 items-start">
+          {/* LEFT LANE: Open hours -> Rings your team first -> Stays with team / No answer */}
+          <div className="flex flex-col items-center">
+            <span
+              className={`relative z-10 inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold mb-1.5 transition-opacity duration-300 ${
+                litPaths.has('pHoursToTeam')
+                  ? 'opacity-100 bg-[#EDE3FF] text-[#7C3AED]'
+                  : 'opacity-65 bg-[#EFE7FF] text-[#7C3AED]'
+              }`}
+            >
+              Open hours
+            </span>
+
+            <div
+              ref={teamRef}
+              className={nodeCardClass(
+                litNodes.has('team'),
+                'bg-white w-full max-w-[210px] px-2.5 py-1.5 sm:px-3 sm:py-1.5 flex items-center gap-2'
+              )}
+            >
+              <div className="w-6 h-6 rounded-full bg-[#F5EEFF] text-[#7C3AED] flex items-center justify-center shrink-0">
+                <Users size={12} strokeWidth={2.2} />
+              </div>
+              <span className="text-[11px] sm:text-[12px] font-semibold text-[#14122B] leading-tight text-left">
+                Rings your team first
+              </span>
+            </div>
+
+            {/* Sub-outcomes below Rings your team first */}
+            <div className="w-full max-w-[225px] flex items-start justify-between gap-1.5 mt-2">
+              <div className="flex flex-col items-center flex-1 min-w-0">
+                <span
+                  className={`relative z-10 px-1.5 py-0.5 rounded-full text-[10.5px] font-medium mb-1 bg-[#F3EEE6] transition-opacity duration-300 ${
+                    litPaths.has('pTeamToStays')
+                      ? 'opacity-100 text-[#7C3AED]'
+                      : 'opacity-70 text-[#645E7A]'
+                  }`}
+                >
+                  Answered
+                </span>
+                <div
+                  ref={staysRef}
+                  className={nodeCardClass(
+                    litNodes.has('stays'),
+                    'bg-white px-2 py-1 sm:px-2.5 sm:py-1 text-center w-full'
+                  )}
+                >
+                  <span className="text-[10.5px] sm:text-[11px] font-semibold text-[#14122B] leading-tight block sm:whitespace-nowrap">
+                    Stays with your team
+                  </span>
+                </div>
+              </div>
+
+              <div className="w-[33%] sm:w-[34%] flex flex-col items-center pt-0.5 shrink-0">
+                <span
+                  className={`relative z-10 px-1.5 py-0.5 rounded-full text-[10.5px] font-medium bg-[#F3EEE6] whitespace-nowrap transition-opacity duration-300 ${
+                    litPaths.has('pTeamToAi')
+                      ? 'opacity-100 text-[#7C3AED]'
+                      : 'opacity-70 text-[#645E7A]'
+                  }`}
+                >
+                  No answer
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT LANE: Closed hours -> Evenings, weekends, holidays */}
+          <div className="flex flex-col items-center">
+            <span
+              className={`relative z-10 inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold mb-1.5 transition-opacity duration-300 ${
+                litPaths.has('pHoursToClosed')
+                  ? 'opacity-100 bg-[#EDE3FF] text-[#7C3AED]'
+                  : 'opacity-65 bg-[#EFE7FF] text-[#7C3AED]'
+              }`}
+            >
+              Closed hours
+            </span>
+
+            <div
+              ref={closedRef}
+              className={nodeCardClass(
+                litNodes.has('closed'),
+                'bg-white w-full max-w-[232px] px-2.5 py-1.5 sm:px-3 sm:py-1.5 flex items-center gap-2'
+              )}
+            >
+              <div className="w-6 h-6 rounded-full bg-[#F5EEFF] text-[#7C3AED] flex items-center justify-center shrink-0">
+                <Clock size={12} strokeWidth={2.2} />
+              </div>
+              <span className="text-[11px] sm:text-[12px] font-semibold text-[#14122B] leading-tight text-left">
+                Evenings, weekends, holidays
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* ROW 3: Appsian AI answers (Merged center node) */}
+        <div
+          ref={aiRef}
+          className={`mt-2 sm:mt-2.5 ${nodeCardClass(
+            litNodes.has('ai'),
+            'bg-[#FAF6FF] px-3.5 py-1.5 sm:px-4 sm:py-1.5 flex items-center gap-2.5'
+          )}`}
+        >
+          <div className="w-6 h-6 rounded-full bg-[#EDE3FF] text-[#7C3AED] flex items-center justify-center shrink-0">
+            <Sparkles size={12} strokeWidth={2.2} />
+          </div>
+          <div className="text-left">
+            <div className="text-[12px] sm:text-[12.5px] font-semibold text-[#14122B] leading-tight">
+              Appsian AI answers
+            </div>
+            <div className="text-[10.5px] sm:text-[11px] text-[#645E7A] leading-tight mt-0.5">
+              Answers · Qualifies · Books
+            </div>
+          </div>
+        </div>
+
+        {/* SPLIT 2: Caller needs a person? */}
+        <div ref={personRef} className={`mt-2 sm:mt-2.5 ${pillDecisionClass(litNodes.has('person'))}`}>
+          Caller needs a person?
+        </div>
+
+        {/* ROW 4: Transfers to you | AI takes a message */}
+        <div className="w-full grid grid-cols-2 gap-2.5 sm:gap-5 mt-2 items-start">
+          {/* LEFT OUTCOME: Transfers to you (Hero node) */}
+          <div className="flex flex-col items-center">
+            <span
+              className={`relative z-10 px-2 py-0.5 rounded-full text-[10.5px] font-semibold mb-1.5 bg-[#EFE7FF] text-[#7C3AED] transition-opacity duration-300 ${
+                litPaths.has('pPersonToTransfer') ? 'opacity-100' : 'opacity-65'
+              }`}
+            >
+              Someone's free
+            </span>
+
+            <div
+              ref={transferRef}
+              className={nodeCardClass(
+                isTransferActive,
+                `w-full max-w-[230px] min-h-[44px] sm:min-h-[46px] px-2.5 py-1.5 sm:px-3 sm:py-1.5 flex items-center gap-2 ${
+                  isTransferActive
+                    ? 'bg-white ring-1 ring-[#7C3AED]/20'
+                    : 'bg-white'
+                }`
+              )}
+            >
+              <div className="relative flex items-center justify-center shrink-0">
+                {isTransferActive && !isReducedMotion && (
+                  <span
+                    className="absolute w-6 h-6 rounded-full border-2 border-[#7C3AED]/45"
+                    style={{
+                      animation:
+                        'handoffRingPulse 1.8s cubic-bezier(0, 0.2, 0.8, 1) infinite',
+                    }}
+                  />
+                )}
+                <div
+                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-colors duration-300 ${
+                    isTransferActive
+                      ? 'bg-[#7C3AED] text-white'
+                      : 'bg-[#F5EEFF] text-[#7C3AED]'
+                  }`}
+                >
+                  <PhoneCall size={12} strokeWidth={2.2} />
+                </div>
+              </div>
+              <div className="text-left min-w-0">
+                <div className="text-[11px] sm:text-[12.5px] font-semibold text-[#14122B] leading-tight sm:whitespace-nowrap">
+                  {isTransferActive ? 'Transferring to you…' : 'Transfers to you'}
+                </div>
+                <div className="text-[10.5px] text-[#645E7A] leading-tight mt-0.5 sm:whitespace-nowrap">
+                  {isTransferActive ? 'Mark · (555) 234-8901' : 'Live handoff to you'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT OUTCOME: AI takes a message */}
+          <div className="flex flex-col items-center">
+            <span
+              className={`relative z-10 px-2 py-0.5 rounded-full text-[10.5px] font-semibold mb-1.5 bg-white/95 border border-[#14122B]/[0.06] transition-opacity duration-300 ${
+                litPaths.has('pPersonToMessage')
+                  ? 'opacity-100 text-[#7C3AED]'
+                  : 'opacity-70 text-[#645E7A]'
+              }`}
+            >
+              Nobody free
+            </span>
+
+            <div
+              ref={messageRef}
+              className={nodeCardClass(
+                litNodes.has('message'),
+                'bg-white w-full max-w-[230px] min-h-[44px] sm:min-h-[46px] px-2.5 py-1.5 sm:px-3 sm:py-1.5 flex items-center gap-2'
+              )}
+            >
+              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#F5EEFF] text-[#7C3AED] flex items-center justify-center shrink-0">
+                <MessageSquare size={12} strokeWidth={2.2} />
+              </div>
+              <div className="text-left min-w-0">
+                <div className="text-[11px] sm:text-[12.5px] font-semibold text-[#14122B] leading-tight">
+                  AI takes a message
+                </div>
+                <div className="text-[10.5px] text-[#645E7A] leading-tight mt-0.5">
+                  Captures details for callback
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      {/* Second small floating card: "Call summary sent to your phone" with message icon */}
-      <div
-        className="absolute bottom-3 right-4 sm:bottom-4 sm:right-6 bg-white rounded-[14px] px-3.5 py-2 text-[12px] font-medium text-[#0B0F19] shadow-[0_14px_30px_rgba(60,45,20,0.12)] border border-black/[0.05] flex items-center gap-2 z-20"
-        style={{
-          animation: isReducedMotion ? 'none' : 'bobCard4 5s ease-in-out infinite 0.9s',
-        }}
-      >
-        <div className="w-6 h-6 rounded-full bg-[#F5EEFF] flex items-center justify-center text-[#7C3AED]">
-          <MessageSquare size={13} />
+      {/* Bottom-Right Floating Toast: "Call summary sent to your phone" */}
+      <div className="relative z-20 h-[32px] sm:h-[34px] w-full flex items-center justify-end shrink-0 mt-1">
+        <div
+          className={`bg-white rounded-[12px] px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-[11.5px] font-medium text-[#14122B] shadow-[0_10px_24px_rgba(60,45,20,0.12)] border border-black/[0.06] flex items-center gap-2 transition-all duration-400 ${
+            showToast
+              ? 'opacity-100 translate-y-0'
+              : 'opacity-0 translate-y-2 pointer-events-none'
+          }`}
+        >
+          <div className="w-5 h-5 rounded-full bg-[#F5EEFF] flex items-center justify-center text-[#7C3AED] shrink-0">
+            <MessageSquare size={11} />
+          </div>
+          <span>Call summary sent to your phone</span>
         </div>
-        <span>Call summary sent to your phone</span>
       </div>
     </div>
   );
