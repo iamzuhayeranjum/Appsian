@@ -64,9 +64,9 @@ export const MissedCallCalculator: React.FC = () => {
 
   // Stacked notifications cycler for cell 4
   const notificationSamples = [
-    { title: 'Missed call · Roof repair enquiry · ~$750', sub: 'Caller waited 4 rings · No voicemail left' },
-    { title: 'Missed call · Emergency pipe leak · ~$1,200', sub: 'After-hours dispatch enquiry' },
-    { title: 'Missed call · Full HVAC inspection · ~$650', sub: 'Commercial unit quote enquiry' },
+    { title: 'Missed call · Roof leak repair enquiry · ~$750', sub: 'Caller waited 4 rings · No voicemail left' },
+    { title: 'Missed call · Burst pipe emergency · ~$1,200', sub: 'Out-of-hours plumbing enquiry' },
+    { title: 'Missed call · Consumer unit upgrade · ~$650', sub: 'Electrical quote enquiry' },
   ];
   const [notifIndex, setNotifIndex] = useState(0);
 
@@ -160,14 +160,14 @@ export const MissedCallCalculator: React.FC = () => {
 
           {/* Headline: mixed weight (44px/1.15, letter-spacing -0.03em) */}
           <h2 className="mt-[28px] mb-[46px] text-3xl sm:text-4xl md:text-[44px] font-display leading-[1.15] tracking-[-0.03em] max-w-3xl text-balance">
-            <span className="font-light text-[#2D283C]/70">How much are missed calls</span>{' '}
+            <span className="font-light text-[#2D283C]/70">How Much Could Missed Calls</span>{' '}
             <span className="inline-flex items-center justify-center align-middle mx-1.5 text-[#2D283C]">
               {/* 4-point sparkle icon */}
               <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
                 <path d="M12 2L14.2 9.8L22 12L14.2 14.2L12 22L9.8 14.2L2 12L9.8 9.8L12 2Z" />
               </svg>
             </span>{' '}
-            <span className="font-medium text-[#2D283C]">costing you every month?</span>
+            <span className="font-medium text-[#2D283C]">Be Costing Your Business?</span>
           </h2>
         </motion.div>
 
@@ -232,10 +232,10 @@ export const MissedCallCalculator: React.FC = () => {
                 </span>
 
                 <h3 className="font-display font-normal text-[26px] text-[#2D283C] tracking-tight mt-3">
-                  Calls you miss
+                  Calls You Miss
                 </h3>
                 <p className="text-[15px] leading-[22px] text-[#2D283C]/70 max-w-[420px] mt-1.5 font-sans">
-                  Calls that go unanswered in a typical week: on the job, after hours, on another line.
+                  Calls that go unanswered during a typical week, including when your team is on-site, driving, handling another customer or outside working hours.
                 </p>
 
                 {/* Slider + Number Input control */}
@@ -340,10 +340,10 @@ export const MissedCallCalculator: React.FC = () => {
                 </span>
 
                 <h3 className="font-display font-normal text-[26px] text-[#2D283C] tracking-tight mt-3">
-                  What a job is worth
+                  Average Job Value
                 </h3>
                 <p className="text-[15px] leading-[22px] text-[#2D283C]/70 max-w-[420px] mt-1.5 font-sans">
-                  The average value of a job or estimate you&apos;d book from a call.
+                  The estimated value of a typical job that could result from an inbound customer enquiry.
                 </p>
 
                 {/* Slider + Number Input control */}
@@ -416,7 +416,7 @@ export const MissedCallCalculator: React.FC = () => {
                           Roof repair estimate
                         </div>
                         <div className="text-[10px] text-slate-400 font-sans">
-                          Standard dispatched trade quote
+                          Standard trade quote
                         </div>
                       </div>
                       <div className="w-5 h-5 rounded-full bg-[#6EEDC2]/30 flex items-center justify-center text-emerald-800">
@@ -445,10 +445,10 @@ export const MissedCallCalculator: React.FC = () => {
                 </span>
 
                 <h3 className="font-display font-normal text-[26px] text-[#2D283C] tracking-tight mt-3">
-                  How many become jobs
+                  Booking Conversion Rate
                 </h3>
                 <p className="text-[15px] leading-[22px] text-[#2D283C]/70 max-w-[420px] mt-1.5 font-sans">
-                  Of the calls you do answer, the share that turn into booked work.
+                  The approximate percentage of enquiries that become booked jobs.
                 </p>
 
                 {/* Slider + Number Input control */}
@@ -551,7 +551,7 @@ export const MissedCallCalculator: React.FC = () => {
                 </span>
 
                 <h3 className="font-display font-normal text-[26px] text-[#2D283C] tracking-tight mt-3">
-                  Revenue at risk
+                  Estimated Potential Job Value
                 </h3>
 
                 {/* Big Animated Number: 64px (48px under 640px), tabular figures, full ink */}
@@ -566,17 +566,18 @@ export const MissedCallCalculator: React.FC = () => {
 
                 {/* 15px line summary */}
                 <p className="text-[15px] leading-[22px] text-[#2D283C]/80 max-w-[420px] mt-2 font-sans">
-                  About <strong className="text-[#2D283C] font-semibold">{jobs} jobs</strong> a month, or{' '}
-                  <strong className="text-[#2D283C] font-semibold">{formatMoney(targetYearly)}</strong> a year, going to the next business on the list.
+                  Based on your inputs, your unanswered calls could represent around{' '}
+                  <strong className="text-[#2D283C] font-semibold">{jobs} potential jobs</strong> per month, worth approximately{' '}
+                  <strong className="text-[#2D283C] font-semibold">{formatMoney(targetMonthly)}</strong> a month ({formatMoney(targetYearly)} a year) in potential job value.
                 </p>
 
-                {/* Link: "See how Appsian answers every call ↗" */}
+                {/* Link: "See How Appsian Handles Your Calls ↗" */}
                 <a
                   href="#features"
                   onClick={handleScrollToFeatures}
                   className="mt-3.5 inline-flex items-center gap-1.5 text-xs sm:text-[13px] font-medium text-[#4A3FB5] hover:text-[#322a87] transition-colors group/link"
                 >
-                  <span>See how Appsian answers every call</span>
+                  <span>See How Appsian Handles Your Calls</span>
                   <div className="w-4 h-4 rounded-[4px] bg-white shadow-2xs flex items-center justify-center text-[#4A3FB5] group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5 transition-transform">
                     <ArrowUpRight className="w-3 h-3 stroke-[2]" />
                   </div>
@@ -633,8 +634,8 @@ export const MissedCallCalculator: React.FC = () => {
         </motion.div>
 
         {/* Note under container: 12px muted */}
-        <p className="mt-4 text-center text-[12px] text-slate-400 font-sans">
-          Illustrative estimate based on the numbers you enter. Actual results vary by business.
+        <p className="mt-4 text-center text-[12px] text-slate-400 font-sans max-w-2xl mx-auto">
+          Illustrative estimate based on the numbers you enter. Actual results depend on enquiry quality, conversion rates and the business&apos;s ability to complete the work. This is not guaranteed revenue.
         </p>
       </div>
     </section>

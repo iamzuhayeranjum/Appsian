@@ -202,13 +202,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onPlanSelect }) 
 
                   <div className="pr-line mt-6 border-t" />
 
-                  {/* Pilot badge + description */}
+                  {/* Plan description */}
                   <div className="mt-6">
-                    <span className="pr-chip-green inline-flex items-center gap-1.5 rounded-[6px] border px-2.5 py-[5px] text-[11.5px] font-medium leading-none">
-                      <span className="w-1 h-1 rounded-full bg-current" />
-                      30-day founding pilot
-                    </span>
-                    <p className="pr-text mt-3.5 text-[14.5px] leading-[1.55]">{plan.description}</p>
+                    <p className="pr-text text-[14.5px] leading-[1.55]">{plan.description}</p>
                   </div>
 
                   {/* Package includes */}
@@ -249,25 +245,18 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onPlanSelect }) 
           })}
         </div>
 
-        {/* FOUNDING CLIENT PROGRAM (slim bar below the cards) */}
+        {/* PRICING TRANSPARENCY NOTE (slim bar below the cards) */}
         <motion.div
           initial={isReducedMotion ? {} : { opacity: 0, filter: 'blur(10px)', y: 14 }}
           whileInView={isReducedMotion ? {} : { opacity: 1, filter: 'blur(0px)', y: 0 }}
           viewport={{ once: true, amount: 0.2 }}
           transition={{ duration: 0.8, delay: 0.35, ease: [0.22, 1, 0.36, 1] }}
-          className="pr-card pr-pilot w-full mt-6 rounded-[18px] px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-4"
+          className="pr-card pr-pilot w-full mt-6 rounded-[18px] px-6 py-4 flex items-center justify-center"
         >
-          <div className="flex items-center gap-3 text-center sm:text-left">
-            <span className="w-2 h-2 rounded-full bg-[#6EEDC2] shrink-0" />
-            <span className="pr-text text-[14px] leading-normal font-sans">{pricing.pilotTagline}</span>
+          <div className="flex items-center gap-3 text-center">
+            <span className="w-2 h-2 rounded-full bg-[#6EEDC2] shrink-0 hidden sm:inline-block" />
+            <span className="pr-text text-[14px] leading-normal font-sans">{pricing.transparencyNote}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => onPlanSelect('Founding pilot')}
-            className="btn-premium btn-premium--light btn-glitter btn-glitter--light shrink-0 h-[34px] px-4 rounded-[8px] text-[13px] font-medium cursor-pointer whitespace-nowrap"
-          >
-            <span>Claim pilot spot</span>
-          </button>
         </motion.div>
       </div>
     </motion.section>

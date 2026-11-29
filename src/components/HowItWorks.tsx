@@ -214,14 +214,14 @@ export const HowItWorks: React.FC = () => {
                           <span className="text-[#FF6B5A] text-sm font-bold select-none leading-none mt-0.5 shrink-0">
                             ›
                           </span>
-                          <span>You can't answer while you're on a job (time)</span>
+                          <span>You can&apos;t answer while you&apos;re on-site or driving (time)</span>
                         </li>
                         <li className="flex items-start gap-2 text-[13px] text-[#C7CACC] leading-[1.4]">
                           <span className="text-[#FF6B5A] text-sm font-bold select-none leading-none mt-0.5 shrink-0">
                             ›
                           </span>
                           <span>
-                            Voicemail ends the conversation and callers dial the next business (leads)
+                            Unanswered calls often go to the next business on the list (enquiries)
                           </span>
                         </li>
                         <li className="flex items-start gap-2 text-[13px] text-[#C7CACC] leading-[1.4]">
@@ -229,7 +229,7 @@ export const HowItWorks: React.FC = () => {
                             ›
                           </span>
                           <span>
-                            Callbacks come too late and after-hours calls go unanswered (speed)
+                            Callbacks come too late and out-of-hours calls go unanswered (speed)
                           </span>
                         </li>
                       </ul>
@@ -253,19 +253,19 @@ export const HowItWorks: React.FC = () => {
                           <span className="text-[#6EEDC2] text-sm font-bold select-none leading-none mt-0.5 shrink-0">
                             ›
                           </span>
-                          <span>Every call answered, day or night</span>
+                          <span>Incoming calls answered round the clock</span>
                         </li>
                         <li className="flex items-start gap-2 text-[13px] text-[#C7CACC] leading-[1.4]">
                           <span className="text-[#6EEDC2] text-sm font-bold select-none leading-none mt-0.5 shrink-0">
                             ›
                           </span>
-                          <span>Callers qualified by your own rules</span>
+                          <span>Enquiries qualified by your own rules</span>
                         </li>
                         <li className="flex items-start gap-2 text-[13px] text-[#C7CACC] leading-[1.4]">
                           <span className="text-[#6EEDC2] text-sm font-bold select-none leading-none mt-0.5 shrink-0">
                             ›
                           </span>
-                          <span>Jobs and estimates booked straight into your calendar</span>
+                          <span>Appointments booked where configured and summaries sent to your team</span>
                         </li>
                       </ul>
                     </div>

@@ -92,11 +92,11 @@ export const content = {
     h2Line2: 'built for booked jobs',
     card1: {
       title: 'More opportunities captured',
-      blurb: 'Enquiries that previously would have gone unanswered.',
+      blurb: 'Answers incoming calls when your team is on-site, driving, with another customer or outside working hours so enquiries are captured.',
     },
     card2: {
-      title: 'More jobs won',
-      blurb: 'Enquiries that actually convert into paying customers.',
+      title: 'More enquiries progress towards booked jobs',
+      blurb: 'Collects customer details, qualifies the enquiry and arranges an appointment when booking is configured.',
     },
   },
 
@@ -121,14 +121,14 @@ export const content = {
 
   pricing: {
     h2: 'Plans to suit the way you work',
-    toggleMonthly: 'Monthly plans',
-    togglePilot: 'Founding pilot',
-    pilotTagline: '30-day founding pilot: $0 setup fee, $0 management fee. You only cover actual AI + phone usage.',
+    transparencyNote:
+      'Each plan includes a monthly allowance of call minutes. Estimated call volumes are approximate and depend on the average length of each conversation.',
     plans: [
       {
         id: 'starter',
         name: 'Starter',
-        description: 'Perfect for trades and small contractors looking to capture every lead.',
+        description:
+          'Best for: Smaller trade businesses that need reliable call answering and enquiry capture.',
         monthlyPrice: 299,
         minutesLabel: '300 minutes/month',
         callsLabel: '(60-75 calls)',
@@ -136,17 +136,18 @@ export const content = {
         features: [
           '24/7 AI call answering',
           'Natural customer conversations',
-          'Lead qualification',
+          'Enquiry qualification',
           'Customer detail capture',
-          'Appointment & estimate booking',
-          'Call recordings & AI summaries',
+          'Appointment and estimate booking',
+          'Call recordings and AI-generated summaries',
         ],
-        pilotDescription: '$0 setup / $0 management fee for 30 days. You only cover actual AI + phone usage.',
+        pilotDescription: '',
       },
       {
         id: 'growth',
         name: 'Growth',
-        description: 'Ideal for growing trade businesses that need higher volume and analytics.',
+        description:
+          'Best for: Growing trade businesses handling more inbound enquiries and wanting better visibility into their call activity.',
         monthlyPrice: 499,
         minutesLabel: '600 minutes/month',
         callsLabel: '(120-150 calls)',
@@ -154,20 +155,16 @@ export const content = {
         highlightCurtain: true,
         ctaLabel: 'Book a Demo',
         features: [
-          '24/7 AI call answering',
-          'Natural customer conversations',
-          'Lead qualification',
-          'Customer detail capture',
-          'Appointment & estimate booking',
-          'Call recordings & AI summaries',
+          'Everything in Starter',
           'Call analytics',
         ],
-        pilotDescription: '$0 setup / $0 management fee for 30 days. You only cover actual AI + phone usage.',
+        pilotDescription: '',
       },
       {
         id: 'scale',
         name: 'Scale',
-        description: 'For multi-crew companies wanting custom workflow routing and sync.',
+        description:
+          'Best for: Larger or multi-crew businesses that need higher call capacity, advanced workflows and tailored integrations.',
         monthlyPrice: 999,
         minutesLabel: '1,600 minutes/month',
         callsLabel: '(320-400 calls)',
@@ -179,7 +176,7 @@ export const content = {
           'Custom integration triggers',
           'Dedicated account engineer',
         ],
-        pilotDescription: '$0 setup / $0 management fee for 30 days. You only cover actual AI + phone usage.',
+        pilotDescription: '',
       },
     ] as PricingPlan[],
   },
@@ -228,59 +225,59 @@ export const content = {
     leftColumn: [
       {
         id: 'faq-1',
-        question: 'Who is Appsian for?',
+        question: 'Who is Appsian designed for?',
         answer:
-          'Appsian is built specifically for trade businesses, field technicians, contractors, and local service companies where every missed inbound call is a lost customer and job.',
+          'Appsian is designed for UK roofing, plumbing and electrical companies, particularly businesses whose teams are frequently working on-site, driving or unavailable to answer incoming calls.',
       },
       {
         id: 'faq-2',
-        question: 'Will it sound robotic?',
+        question: 'Will the AI receptionist sound robotic?',
         answer:
-          'No. Appsian uses conversational voice intelligence tuned for natural pacing, everyday trade terminology, and back-and-forth clarification without awkward delays.',
+          'Appsian is designed for natural, clear customer conversations without awkward pauses. Try the live sample in the website demo or request a personalised demo to hear how it handles a typical enquiry.',
       },
       {
         id: 'faq-3',
-        question: 'Can a caller reach a real person?',
+        question: 'Can callers speak to a real person?',
         answer:
-          'Yes. Callers can say "human" or "speak with someone" at any moment during the call, and Appsian immediately rings your prioritized staff or emergency escalation phone.',
+          'Yes. Callers can be transferred or handed off to a member of your team, with call-routing options tailored to your business configuration and staff availability.',
       },
       {
         id: 'faq-4',
-        question: 'How does the 30-day founding program work?',
+        question: 'Can I keep my existing business phone number?',
         answer:
-          'Our founding pilot includes $0 setup fee and $0 software management fee for 30 days. You only cover actual underlying AI and telephony minutes while our team customizes your qualification rules.',
+          'Setup depends on your existing phone provider and call-routing arrangement. During onboarding, we review how your current number is managed and confirm the routing setup with you.',
       },
     ] as FaqItem[],
     rightColumn: [
       {
         id: 'faq-5',
-        question: 'Do I keep my business number?',
+        question: 'Which tools and calendars does Appsian integrate with?',
         answer:
-          'Yes. You retain your existing business phone number. You simply set up call forwarding (either after hours, when busy, or full time) directly to your dedicated Appsian reception line.',
+          'Integration availability depends on your business requirements and configuration, including calendar booking and team notifications. We confirm which tools and workflows are available for your setup during your demo.',
       },
       {
         id: 'faq-6',
-        question: 'Which tools does it connect with?',
+        question: 'How do monthly minutes and pricing work?',
         answer:
-          'Appsian integrates directly with Google Calendar, HubSpot, Calendly, Cal.com, Zoho CRM, Salesforce, and custom dispatch webhooks to place bookings and contacts automatically.',
+          'Each plan includes the monthly allowance of call minutes shown in our pricing plans (300, 600 or 1,600 minutes per month). Estimated call volumes are approximate and depend on the average length of each conversation.',
       },
       {
         id: 'faq-7',
-        question: 'How do minutes and pricing work?',
+        question: 'What happens when someone calls outside business hours?',
         answer:
-          'Each plan comes with a bundled pool of active call minutes. There are no hidden fees or per-lead charges. If you exceed your tier, additional minutes are billed at straightforward per-minute rates.',
+          'The AI receptionist can answer incoming calls outside your normal working hours, collect the caller’s enquiry details and send the information to your business according to your configured workflow.',
       },
       {
         id: 'faq-8',
-        question: 'What happens after hours?',
+        question: 'What happens if the AI cannot answer a question?',
         answer:
-          'Appsian operates 24/7/365. After-hours calls are answered instantly, qualified according to your emergency protocols, and either booked into next-day time slots or escalated immediately.',
+          'The receptionist follows your configured fallback instructions, such as transferring the caller to a team member where available or capturing the enquiry details for your team to follow up.',
       },
       {
         id: 'faq-9',
         question: 'What do I need to get started?',
         answer:
-          'You only need your business details, your service menu, and 15 minutes with our team to configure your calendar and forward your phone number.',
+          'You will need to share relevant details about your business, including your services, service areas, common customer questions, call-handling preferences and booking requirements.',
       },
     ] as FaqItem[],
   },

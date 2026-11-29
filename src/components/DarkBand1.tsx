@@ -4,16 +4,16 @@ import { Calendar, UserCheck, Headphones, Check, Sparkles, Phone, Clock, FileTex
 import { SectionTag } from './SectionTag';
 import { content } from '../content';
 
-const JOB_TYPES = ['Nights', 'Weekends', 'On a job', 'Lunch'];
+const JOB_TYPES = ['On-site', 'Driving', 'Evenings', 'Weekends'];
 const TIMELINES = ['Answered', 'Captured'];
-const JOB_SEQUENCE = ['On a job', 'Nights', 'Weekends', 'Lunch'];
+const JOB_SEQUENCE = ['On-site', 'Driving', 'Evenings', 'Weekends'];
 
 export const DarkBand1: React.FC = () => {
   const { darkBand1 } = content;
   const reduceMotion = useReducedMotion();
 
   // Card 1 interactive/timed qualification state
-  const [activeJobType, setActiveJobType] = useState('On a job');
+  const [activeJobType, setActiveJobType] = useState('On-site');
   const [activeTimeline, setActiveTimeline] = useState('Answered');
   const seqIdxRef = useRef(0);
 
@@ -213,7 +213,7 @@ export const DarkBand1: React.FC = () => {
                       reduceMotion ? '' : 'animate-pulse'
                     }`}
                   />
-                  <span className="text-white text-[13px] font-semibold">From enquiry to job</span>
+                  <span className="text-white text-[13px] font-semibold">From incoming call to team notification</span>
                 </div>
 
                 {/* Staggered Row 1 */}
@@ -230,10 +230,10 @@ export const DarkBand1: React.FC = () => {
                     </div>
                     <div className="flex flex-col text-left min-w-0">
                       <div className="text-[12.5px] font-semibold text-white leading-tight truncate">
-                        Estimate booked
+                        Appointment booked
                       </div>
                       <div className="text-[11px] text-[#9AA0B5] leading-tight mt-0.5 truncate">
-                        Slot booked in the calendar
+                        Where configured
                       </div>
                     </div>
                   </div>
@@ -256,15 +256,15 @@ export const DarkBand1: React.FC = () => {
                     </div>
                     <div className="flex flex-col text-left min-w-0">
                       <div className="text-[12.5px] font-semibold text-white leading-tight truncate">
-                        Details captured
+                        Enquiry captured
                       </div>
                       <div className="text-[11px] text-[#9AA0B5] leading-tight mt-0.5 truncate">
-                        Caller details saved
+                        Details &amp; scope qualified
                       </div>
                     </div>
                   </div>
                   <span className="text-[11px] font-medium text-[#34D399] bg-[#34D399]/12 border border-[#34D399]/30 px-2 py-0.5 rounded-[5px] flex items-center gap-1 shrink-0">
-                    <Check className="w-2.5 h-2.5 stroke-[2.5]" /> Captured
+                    <Check className="w-2.5 h-2.5 stroke-[2.5]" /> Qualified
                   </span>
                 </motion.div>
 
@@ -282,7 +282,7 @@ export const DarkBand1: React.FC = () => {
                     </div>
                     <div className="flex flex-col text-left min-w-0">
                       <div className="text-[12.5px] font-semibold text-white leading-tight truncate">
-                        Follow-up ready
+                        Team notification
                       </div>
                       <div className="text-[11px] text-[#9AA0B5] leading-tight mt-0.5 truncate">
                         Summary sent to your team
@@ -322,10 +322,10 @@ export const DarkBand1: React.FC = () => {
             {/* Header info */}
             <div className="relative z-10">
               <h3 className="text-[21px] font-semibold text-white tracking-[-0.02em] leading-snug">
-                More value from existing ad spend
+                More value from existing marketing
               </h3>
               <p className="text-[15px] leading-[1.55] text-white/78 max-w-[340px] mt-2 font-normal">
-                Turn more of the demand you already pay for into qualified opportunities.
+                Make better use of the demand you already generate through Google Ads, websites and referrals.
               </p>
             </div>
 
@@ -338,9 +338,9 @@ export const DarkBand1: React.FC = () => {
                 className="w-full rounded-t-[16px] bg-[#1C1D23] p-3 sm:p-3.5 pb-6 border-t border-x border-white/8 shadow-[0_-10px_40px_rgba(190,150,255,0.55)] -mb-7 flex flex-col space-y-2 relative z-10"
               >
                 {[
-                  'Paid enquiries answered',
-                  'Callers qualified',
-                  'Jobs booked',
+                  'Inbound calls answered',
+                  'Enquiries qualified',
+                  'Bookings arranged',
                 ].map((chipLabel, i) => (
                   <motion.div
                     key={chipLabel}
@@ -387,7 +387,7 @@ export const DarkBand1: React.FC = () => {
             >
               <div className="w-full rounded-[16px] bg-white p-3.5 sm:p-4 border border-[rgba(15,16,32,0.06)] shadow-[0_16px_40px_-16px_rgba(40,50,150,0.35)]">
                 <h4 className="text-[16px] sm:text-[17px] font-semibold text-[#0B0B0F] mb-3">
-                  Handled for you
+                  From call to team notification
                 </h4>
                 <div className="flex flex-col divide-y divide-[#E9ECF5]">
                   {[
@@ -395,33 +395,33 @@ export const DarkBand1: React.FC = () => {
                       Icon: Phone,
                       bg: 'bg-[#DDEBFF]',
                       color: 'text-[#1E40AF]',
-                      name: 'Incoming enquiry',
-                      job: 'After-hours call',
-                      tags: ['Answered', 'Logged'],
+                      name: 'Incoming call → AI answers',
+                      job: 'On-site or out of hours',
+                      tags: ['Answered'],
                     },
                     {
                       Icon: ClipboardList,
                       bg: 'bg-[#D9F5EA]',
                       color: 'text-[#065F46]',
-                      name: 'Job qualification',
-                      job: 'Service area confirmed',
+                      name: 'Enquiry captured & qualified',
+                      job: 'Service, postcode & urgency',
                       tags: ['Qualified'],
                     },
                     {
                       Icon: Calendar,
                       bg: 'bg-[#E0E7FF]',
                       color: 'text-[#3730A3]',
-                      name: 'Calendar booking',
-                      job: 'Slot confirmed',
+                      name: 'Appointment booked',
+                      job: 'Where booking is configured',
                       tags: ['Booked'],
                     },
                     {
                       Icon: FileText,
                       bg: 'bg-[#F3E8FF]',
                       color: 'text-[#6B21A8]',
-                      name: 'Team notification',
-                      job: 'Summary sent to team',
-                      tags: ['Handled'],
+                      name: 'Summary sent to the team',
+                      job: 'Ready for your follow-up',
+                      tags: ['Notified'],
                     },
                   ].map((row) => (
                     <div key={row.name} className="py-2.5 flex items-center justify-between gap-2">
@@ -463,7 +463,7 @@ export const DarkBand1: React.FC = () => {
                   Less administrative work
                 </h3>
                 <p className="text-[15px] leading-[1.55] text-[#5A6285] max-w-[340px] mt-2 font-normal">
-                  Fewer repetitive calls and less manual information gathering.
+                  Handles repetitive initial conversations and collects key details so your team spends less time on routine questions.
                 </p>
               </div>
 
