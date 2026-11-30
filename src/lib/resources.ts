@@ -68,6 +68,9 @@ export interface Resource {
   ogImage: string;
   noindex: boolean;
   ctaButtonText: string;
+  successTitle: string;
+  successMessage: string;
+  downloadButtonText: string;
   requireName: boolean;
   requireCompany: boolean;
   requirePhone: boolean;
@@ -148,6 +151,9 @@ export function createEmptyResourceInput(): ResourceInput {
     ogImage: '',
     noindex: false,
     ctaButtonText: 'Get Free Resource',
+    successTitle: '',
+    successMessage: '',
+    downloadButtonText: '',
     requireName: true,
     requireCompany: false,
     requirePhone: false,
@@ -192,6 +198,9 @@ function normalizeResourceDoc(id: string, data: Record<string, any>): Resource {
     ogImage: String(data.ogImage || ''),
     noindex: Boolean(data.noindex),
     ctaButtonText: String(data.ctaButtonText || 'Get Free Resource'),
+    successTitle: String(data.successTitle || ''),
+    successMessage: String(data.successMessage || ''),
+    downloadButtonText: String(data.downloadButtonText || ''),
     requireName: data.requireName !== undefined ? Boolean(data.requireName) : true,
     requireCompany: Boolean(data.requireCompany),
     requirePhone: Boolean(data.requirePhone),
@@ -278,7 +287,10 @@ function buildWritableResourcePayload(
     ogDescription: input.ogDescription.trim(),
     ogImage: input.ogImage.trim(),
     noindex: Boolean(input.noindex),
-    ctaButtonText: input.ctaButtonText.trim() || 'Get Free Resource',
+    ctaButtonText: (input.ctaButtonText.trim() || 'Get Free Resource').slice(0, 80),
+    successTitle: input.successTitle.trim().slice(0, 160),
+    successMessage: input.successMessage.trim().slice(0, 600),
+    downloadButtonText: input.downloadButtonText.trim().slice(0, 80),
     requireName: Boolean(input.requireName),
     requireCompany: Boolean(input.requireCompany),
     requirePhone: Boolean(input.requirePhone),
@@ -351,7 +363,10 @@ export async function updateResource(
     ogDescription: input.ogDescription.trim(),
     ogImage: input.ogImage.trim(),
     noindex: Boolean(input.noindex),
-    ctaButtonText: input.ctaButtonText.trim() || 'Get Free Resource',
+    ctaButtonText: (input.ctaButtonText.trim() || 'Get Free Resource').slice(0, 80),
+    successTitle: input.successTitle.trim().slice(0, 160),
+    successMessage: input.successMessage.trim().slice(0, 600),
+    downloadButtonText: input.downloadButtonText.trim().slice(0, 80),
     requireName: Boolean(input.requireName),
     requireCompany: Boolean(input.requireCompany),
     requirePhone: Boolean(input.requirePhone),
@@ -459,6 +474,9 @@ export async function duplicateResource(source: Resource): Promise<Resource> {
     ogImage: source.ogImage,
     noindex: source.noindex,
     ctaButtonText: source.ctaButtonText,
+    successTitle: source.successTitle,
+    successMessage: source.successMessage,
+    downloadButtonText: source.downloadButtonText,
     requireName: source.requireName,
     requireCompany: source.requireCompany,
     requirePhone: source.requirePhone,

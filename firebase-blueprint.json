@@ -145,6 +145,18 @@
           "type": "string",
           "maxLength": 80
         },
+        "successTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "successMessage": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "downloadButtonText": {
+          "type": "string",
+          "maxLength": 80
+        },
         "requireName": {
           "type": "boolean"
         },

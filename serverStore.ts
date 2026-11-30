@@ -576,25 +576,34 @@ export async function sendResourceLeadNotifications(params: {
     }
   }
 
-  // 2. Optional Email via Resend (only if RESEND_API_KEY + recipient + sender are configured)
+  // 2. Optional Admin Email Notification via Resend (Admin-only: never emails visitors, never blocks downloads)
   const resendKey = (process.env.RESEND_API_KEY || '').trim();
   const emailTo = (process.env.NOTIFICATION_EMAIL_TO || '').trim();
   const emailFrom = (process.env.NOTIFICATION_EMAIL_FROM || '').trim();
 
   if (resendKey && emailTo && emailFrom) {
-    const subject = `${isRepeatRequest ? '[Repeat] ' : ''}New lead: ${submission.resourceTitle}`;
+    const subject = `${isRepeatRequest ? '[Repeat] ' : ''}New resource submission: ${submission.resourceTitle}`;
+    const utmSummary = [
+      submission.utmSource ? `source=${submission.utmSource}` : null,
+      submission.utmMedium ? `medium=${submission.utmMedium}` : null,
+      submission.utmCampaign ? `campaign=${submission.utmCampaign}` : null,
+      submission.utmContent ? `content=${submission.utmContent}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
     const textBody = [
-      `${isRepeatRequest ? 'Repeat request' : 'New resource download'} on Appsian`,
+      `${isRepeatRequest ? 'Repeat resource submission' : 'New resource submission'} on Appsian`,
       ``,
-      `Resource: ${submission.resourceTitle} (/resources/${submission.resourceSlug})`,
-      `Email: ${submission.email}`,
-      submission.name ? `Name: ${submission.name}` : null,
+      `Resource requested: ${submission.resourceTitle} (/resources/${submission.resourceSlug})`,
+      submission.name ? `Visitor name: ${submission.name}` : null,
+      `Visitor email: ${submission.email}`,
       submission.company ? `Company: ${submission.company}` : null,
       submission.phone ? `Phone: ${submission.phone}` : null,
       `Marketing opt-in: ${submission.consentMarketing ? 'Yes' : 'No'}`,
-      submission.utmSource ? `UTM Source: ${submission.utmSource}` : null,
-      submission.utmCampaign ? `UTM Campaign: ${submission.utmCampaign}` : null,
-      `Timestamp (UTC): ${submission.lastRequestedAt}`,
+      utmSummary ? `UTM: ${utmSummary}` : null,
+      submission.referrer ? `Referrer: ${submission.referrer}` : null,
+      `Submission date (UTC): ${submission.lastRequestedAt}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -602,7 +611,7 @@ export async function sendResourceLeadNotifications(params: {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 7000);
-      await fetch('https://api.resend.com/emails', {
+      const emailRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resendKey}`,
@@ -617,6 +626,10 @@ export async function sendResourceLeadNotifications(params: {
         signal: controller.signal,
       });
       clearTimeout(timeout);
+      if (!emailRes.ok) {
+        const errText = await emailRes.text().catch(() => '');
+        console.error(`[notify] Resend returned ${emailRes.status}:`, errText.slice(0, 300));
+      }
     } catch (err) {
       console.error('[notify] Resend error:', err);
     }

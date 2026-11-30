@@ -84,6 +84,9 @@ interface FirestoreResourceDoc {
   ogImage: string;
   noindex: boolean;
   ctaButtonText: string;
+  successTitle: string;
+  successMessage: string;
+  downloadButtonText: string;
   requireName: boolean;
   requireCompany: boolean;
   requirePhone: boolean;
@@ -207,21 +210,24 @@ function validateFileBuffer(ext: string, buf: Buffer): string | null {
   return null;
 }
 
-function signDownloadPayload(fileId: string, expMs: number): string {
+function signDownloadPayload(fileId: string, expMs: number, scope: string): string {
   return crypto
     .createHmac('sha256', SIGNING_SECRET)
-    .update(`${fileId}.${expMs}`)
+    .update(`${fileId}.${scope}.${expMs}`)
     .digest('hex');
 }
 
 export function createSignedDownloadUrl(
   fileId: string,
-  expiresInMinutes = 10
+  expiresInMinutes = 10,
+  scope = 'admin-test'
 ): { downloadUrl: string; expiresAt: string } {
   const expMs = Date.now() + Math.max(1, Math.min(60, expiresInMinutes)) * 60 * 1000;
-  const sig = signDownloadPayload(fileId, expMs);
+  const sig = signDownloadPayload(fileId, expMs, scope);
   return {
-    downloadUrl: `/api/download?fileId=${encodeURIComponent(fileId)}&exp=${expMs}&sig=${sig}`,
+    downloadUrl: `/api/download?fileId=${encodeURIComponent(fileId)}&scope=${encodeURIComponent(
+      scope
+    )}&exp=${expMs}&sig=${sig}`,
     expiresAt: new Date(expMs).toISOString(),
   };
 }
@@ -350,6 +356,9 @@ function normalizeResourceFields(raw: Record<string, any>): FirestoreResourceDoc
     ogImage: String(raw.ogImage || ''),
     noindex: Boolean(raw.noindex),
     ctaButtonText: String(raw.ctaButtonText || 'Get Free Resource'),
+    successTitle: String(raw.successTitle || ''),
+    successMessage: String(raw.successMessage || ''),
+    downloadButtonText: String(raw.downloadButtonText || ''),
     requireName: raw.requireName !== undefined ? Boolean(raw.requireName) : true,
     requireCompany: Boolean(raw.requireCompany),
     requirePhone: Boolean(raw.requirePhone),
@@ -624,6 +633,9 @@ async function startServer() {
         deliveryType: resource.deliveryType,
         fileCount: resource.deliveryType === 'file' ? fileList.length : 0,
         ctaButtonText: resource.ctaButtonText || 'Get Free Resource',
+        successTitle: resource.successTitle,
+        successMessage: resource.successMessage,
+        downloadButtonText: resource.downloadButtonText,
         requireName: resource.requireName,
         requireCompany: resource.requireCompany,
         requirePhone: resource.requirePhone,
@@ -799,7 +811,7 @@ async function startServer() {
 
         for (const f of candidateFiles) {
           if (f.fileId && meta[f.fileId]) {
-            const signed = createSignedDownloadUrl(f.fileId, 10);
+            const signed = createSignedDownloadUrl(f.fileId, 10, resource.slug);
             downloads.push({
               fileName: meta[f.fileId].fileName || f.fileName,
               fileSize: meta[f.fileId].fileSize || f.fileSize,
@@ -844,6 +856,9 @@ async function startServer() {
         ok: true,
         isRepeatRequest,
         deliveryType: resource.deliveryType,
+        successTitle: resource.successTitle,
+        successMessage: resource.successMessage,
+        downloadButtonText: resource.downloadButtonText,
         downloads,
         externalUrl,
         redirectUrl,
@@ -1050,13 +1065,15 @@ async function startServer() {
   });
 
   // Signed Private File Download Delivery
-  app.get('/api/download', (req: Request, res: Response) => {
+  app.get('/api/download', async (req: Request, res: Response) => {
     const fileId = String(req.query.fileId || '').trim();
+    const scope = String(req.query.scope || '').trim().toLowerCase();
     const expStr = String(req.query.exp || '').trim();
     const sig = String(req.query.sig || '').trim();
 
     if (
       !/^[a-zA-Z0-9_-]{8,100}$/.test(fileId) ||
+      !(scope === 'admin-test' || /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(scope)) ||
       !/^\d{10,16}$/.test(expStr) ||
       !/^[a-f0-9]{64}$/.test(sig)
     ) {
@@ -1068,11 +1085,25 @@ async function startServer() {
       return res.status(410).send('This download link has expired. Please request a fresh link.');
     }
 
-    const expectedSig = signDownloadPayload(fileId, expMs);
+    const expectedSig = signDownloadPayload(fileId, expMs, scope);
     const sigBuf = Buffer.from(sig, 'hex');
     const expBuf = Buffer.from(expectedSig, 'hex');
     if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       return res.status(403).send('Invalid download signature.');
+    }
+
+    // Verify resource is still published, unexpired, and owns this file
+    if (scope !== 'admin-test') {
+      const resource = await lookupPublishedResourceBySlug(scope);
+      if (!resource || isResourceExpired(resource.expiresAt)) {
+        return res.status(410).send('This resource is no longer available for download.');
+      }
+      const belongsToResource =
+        resource.storageFileId === fileId ||
+        (Array.isArray(resource.files) && resource.files.some((f) => f?.fileId === fileId));
+      if (!belongsToResource) {
+        return res.status(403).send('This file is not associated with the requested resource.');
+      }
     }
 
     const meta = readFilesMeta();

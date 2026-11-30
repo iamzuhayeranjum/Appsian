@@ -94,7 +94,8 @@ service cloud.firestore {
           'id', 'slug', 'title', 'shortDescription', 'body', 'category', 'thumbnailUrl',
           'status', 'deliveryType', 'storageFileId', 'storageFileName', 'storageFileSize',
           'storageMimeType', 'files', 'externalUrl', 'ogTitle', 'ogDescription', 'ogImage',
-          'noindex', 'ctaButtonText', 'requireName', 'requireCompany', 'requirePhone',
+          'noindex', 'ctaButtonText', 'successTitle', 'successMessage', 'downloadButtonText',
+          'requireName', 'requireCompany', 'requirePhone',
           'dataRetentionNote', 'notifyOnSubmission', 'secondaryCtaLabel', 'secondaryCtaUrl',
           'expiresAt', 'redirectUrl', 'ownerUid', 'publishedAt', 'createdAt', 'updatedAt'
         ]) &&
@@ -122,6 +123,9 @@ service cloud.firestore {
         isOptionalString(data, 'ogDescription', 500) &&
         isOptionalString(data, 'ogImage', 1000) &&
         isOptionalString(data, 'ctaButtonText', 80) &&
+        isOptionalString(data, 'successTitle', 160) &&
+        isOptionalString(data, 'successMessage', 600) &&
+        isOptionalString(data, 'downloadButtonText', 80) &&
         isOptionalBool(data, 'requireName') &&
         isOptionalBool(data, 'requireCompany') &&
         isOptionalBool(data, 'requirePhone') &&
@@ -180,7 +184,8 @@ service cloud.firestore {
           'slug', 'title', 'shortDescription', 'body', 'category', 'thumbnailUrl',
           'status', 'deliveryType', 'storageFileId', 'storageFileName', 'storageFileSize',
           'storageMimeType', 'files', 'externalUrl', 'ogTitle', 'ogDescription', 'ogImage',
-          'noindex', 'ctaButtonText', 'requireName', 'requireCompany', 'requirePhone',
+          'noindex', 'ctaButtonText', 'successTitle', 'successMessage', 'downloadButtonText',
+          'requireName', 'requireCompany', 'requirePhone',
           'dataRetentionNote', 'notifyOnSubmission', 'secondaryCtaLabel', 'secondaryCtaUrl',
           'expiresAt', 'redirectUrl', 'publishedAt', 'updatedAt'
         ]);

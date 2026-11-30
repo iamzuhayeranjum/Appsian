@@ -249,6 +249,9 @@ export const AdminPage: React.FC = () => {
       ogImage: res.ogImage,
       noindex: res.noindex,
       ctaButtonText: res.ctaButtonText || 'Get Free Resource',
+      successTitle: res.successTitle || '',
+      successMessage: res.successMessage || '',
+      downloadButtonText: res.downloadButtonText || '',
       requireName: res.requireName,
       requireCompany: res.requireCompany,
       requirePhone: res.requirePhone,
@@ -1732,6 +1735,56 @@ export const AdminPage: React.FC = () => {
                       className="w-full h-[38px] px-3 rounded-[10px] border border-black/10 text-[13.5px]"
                     />
                   </div>
+
+                  <div>
+                    <label className="block text-[12.5px] font-medium text-[#374151] mb-1">
+                      Success Heading (shown immediately after submit)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.successTitle}
+                      onChange={(e) => setForm({ ...form, successTitle: e.target.value })}
+                      placeholder="Your Download Is Ready!"
+                      maxLength={160}
+                      className="w-full h-[38px] px-3 rounded-[10px] border border-black/10 text-[13.5px]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[12.5px] font-medium text-[#374151] mb-1">
+                      Success Message (shown immediately after submit)
+                    </label>
+                    <textarea
+                      value={form.successMessage}
+                      onChange={(e) => setForm({ ...form, successMessage: e.target.value })}
+                      rows={3}
+                      maxLength={600}
+                      placeholder={
+                        form.title
+                          ? `Thanks for requesting ${form.title}. Your resource is ready. Click below to download your file.`
+                          : 'Thanks for requesting this resource. Click below to download your file.'
+                      }
+                      className="w-full p-2.5 rounded-[10px] border border-black/10 text-[13px]"
+                    />
+                  </div>
+
+                  {form.deliveryType !== 'none' && (
+                    <div>
+                      <label className="block text-[12.5px] font-medium text-[#374151] mb-1">
+                        Download Button Label
+                      </label>
+                      <input
+                        type="text"
+                        value={form.downloadButtonText}
+                        onChange={(e) =>
+                          setForm({ ...form, downloadButtonText: e.target.value })
+                        }
+                        placeholder="Download Your Free Resource"
+                        maxLength={80}
+                        className="w-full h-[38px] px-3 rounded-[10px] border border-black/10 text-[13.5px]"
+                      />
+                    </div>
+                  )}
 
                   <div className="space-y-2 pt-1">
                     <span className="block text-[12.5px] font-medium text-[#374151]">

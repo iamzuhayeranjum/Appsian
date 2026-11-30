@@ -24,6 +24,9 @@ interface PublicResourceData {
   deliveryType: 'file' | 'external' | 'none';
   fileCount: number;
   ctaButtonText: string;
+  successTitle: string;
+  successMessage: string;
+  downloadButtonText: string;
   requireName: boolean;
   requireCompany: boolean;
   requirePhone: boolean;
@@ -138,6 +141,9 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [delivered, setDelivered] = useState<{
     isRepeatRequest: boolean;
     deliveryType: 'file' | 'external' | 'none';
+    successTitle: string;
+    successMessage: string;
+    downloadButtonText: string;
     downloads: SignedDownloadItem[];
     externalUrl: string;
     redirectUrl: string;
@@ -313,6 +319,11 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
       const result = {
         isRepeatRequest: Boolean(data.isRepeatRequest),
         deliveryType: data.deliveryType || resource.deliveryType,
+        successTitle: String(data.successTitle || resource.successTitle || ''),
+        successMessage: String(data.successMessage || resource.successMessage || ''),
+        downloadButtonText: String(
+          data.downloadButtonText || resource.downloadButtonText || ''
+        ),
         downloads: Array.isArray(data.downloads) ? (data.downloads as SignedDownloadItem[]) : [],
         externalUrl: String(data.externalUrl || ''),
         redirectUrl: String(data.redirectUrl || ''),
@@ -489,16 +500,20 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
                       </div>
                       <div>
                         <h2 className="text-[20px] font-semibold text-[#111827]">
-                          {delivered.isRepeatRequest
-                            ? 'Fresh download link ready'
-                            : 'Your resource is unlocked'}
+                          {delivered.successTitle.trim() ||
+                            (delivered.isRepeatRequest
+                              ? 'Your Fresh Download Is Ready!'
+                              : 'Your Download Is Ready!')}
                         </h2>
-                        <p className="mt-1 text-[13.5px] text-[#5B5F68]">
-                          {delivered.deliveryType === 'file'
-                            ? 'Signed private download links expire automatically in 10 minutes.'
-                            : delivered.deliveryType === 'external'
-                            ? 'Click below to open your resource.'
-                            : 'Thank you — your request has been received.'}
+                        <p className="mt-1.5 text-[14px] text-[#4B5563] whitespace-pre-line leading-relaxed">
+                          {delivered.successMessage.trim() ||
+                            (delivered.deliveryType === 'file'
+                              ? `Thanks for requesting ${resource.title}.\n\nYour resource is ready. Click below to download your ${
+                                  delivered.downloads.length > 1 ? 'files' : 'file'
+                                }.`
+                              : delivered.deliveryType === 'external'
+                              ? `Thanks for requesting ${resource.title}.\n\nClick below to open your resource.`
+                              : 'Thank you — your request has been received.')}
                         </p>
                       </div>
                     </div>
@@ -510,31 +525,58 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
                             No downloadable files are currently attached to this resource.
                           </div>
                         ) : (
-                          delivered.downloads.map((d, idx) => (
-                            <a
-                              key={`${d.fileName}-${idx}`}
-                              href={d.downloadUrl}
-                              download
-                              className="flex items-center justify-between gap-3 p-3.5 rounded-[14px] bg-[#0A0A0A] text-white hover:opacity-90 transition-opacity"
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <Download size={18} className="text-[#6EEDC2] shrink-0" />
-                                <div className="min-w-0">
-                                  <p className="text-[14px] font-medium truncate">
-                                    {d.fileName}
-                                  </p>
-                                  {d.fileSize > 0 && (
-                                    <p className="text-[11.5px] text-white/70">
-                                      {formatBytes(d.fileSize)} · Expires in 10 min
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                              <span className="text-[12.5px] font-semibold text-[#6EEDC2] shrink-0">
-                                Download
-                              </span>
-                            </a>
-                          ))
+                          <>
+                            {delivered.downloads.map((d, idx) => {
+                              const buttonLabel = delivered.downloadButtonText.trim()
+                                ? delivered.downloads.length > 1
+                                  ? `${delivered.downloadButtonText.trim()} (${idx + 1})`
+                                  : delivered.downloadButtonText.trim()
+                                : 'Download';
+                              return (
+                                <a
+                                  key={`${d.fileName}-${idx}`}
+                                  href={d.downloadUrl}
+                                  download
+                                  className="flex items-center justify-between gap-3 p-3.5 rounded-[14px] bg-[#0A0A0A] text-white hover:opacity-90 transition-opacity"
+                                >
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <Download size={18} className="text-[#6EEDC2] shrink-0" />
+                                    <div className="min-w-0">
+                                      <p className="text-[14px] font-medium truncate">
+                                        {delivered.downloads.length === 1 &&
+                                        delivered.downloadButtonText.trim()
+                                          ? delivered.downloadButtonText.trim()
+                                          : d.fileName}
+                                      </p>
+                                      <p className="text-[11.5px] text-white/70 truncate">
+                                        {delivered.downloads.length === 1 &&
+                                        delivered.downloadButtonText.trim()
+                                          ? `${d.fileName}${d.fileSize > 0 ? ` · ${formatBytes(d.fileSize)}` : ''} · Expires in 10 min`
+                                          : `${d.fileSize > 0 ? `${formatBytes(d.fileSize)} · ` : ''}Expires in 10 min`}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <span className="text-[12.5px] font-semibold text-[#6EEDC2] shrink-0">
+                                    {delivered.downloads.length === 1 &&
+                                    delivered.downloadButtonText.trim()
+                                      ? 'Download'
+                                      : buttonLabel}
+                                  </span>
+                                </a>
+                              );
+                            })}
+                            <p className="text-[12px] text-[#6B7280] leading-relaxed">
+                              Direct download links remain valid for 10 minutes. If your link expires,{' '}
+                              <button
+                                type="button"
+                                onClick={() => setDelivered(null)}
+                                className="text-[#3555F0] underline font-medium cursor-pointer"
+                              >
+                                submit the form again
+                              </button>{' '}
+                              for a fresh link.
+                            </p>
+                          </>
                         )}
                       </div>
                     )}
@@ -546,7 +588,9 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
                         rel="noopener noreferrer"
                         className="w-full h-[46px] px-5 rounded-[13px] bg-[#0A0A0A] text-white text-[14px] font-medium flex items-center justify-center gap-2 hover:opacity-90 transition-opacity"
                       >
-                        <span>Open Resource</span>
+                        <span>
+                          {delivered.downloadButtonText.trim() || 'Open Resource'}
+                        </span>
                         <ExternalLink size={15} className="text-[#6EEDC2]" />
                       </a>
                     )}
@@ -693,7 +737,7 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
                           >
                             Privacy Policy
                           </a>{' '}
-                          so Appsian can send me this resource. *
+                          to unlock and download this resource. *
                         </span>
                       </label>
 
