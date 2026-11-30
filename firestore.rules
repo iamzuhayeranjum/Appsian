@@ -111,7 +111,7 @@ service cloud.firestore {
         data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
-        (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp) &&
+        (!('publishedAt' in data) || data.publishedAt is timestamp || data.publishedAt == null) &&
         isOptionalString(data, 'shortDescription', 500) &&
         isOptionalString(data, 'body', 20000) &&
         isOptionalString(data, 'category', 80) &&

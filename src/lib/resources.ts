@@ -357,6 +357,23 @@ function findRuleViolations(payload: Record<string, any>, uid: string): string[]
   ) {
     violations.push(`invalid:slug(${String(payload.slug).length})`);
   }
+  if (typeof payload.title === 'string' && payload.title.length < 1) {
+    violations.push('empty:title');
+  }
+  if (typeof payload.ownerUid !== 'string' || payload.ownerUid.length < 1) {
+    violations.push('empty:ownerUid');
+  }
+  if (payload.status !== 'draft' && payload.status !== 'published') {
+    violations.push(`bad:status:${String(payload.status)}`);
+  }
+  if (payload.deliveryType !== 'file' && payload.deliveryType !== 'external' && payload.deliveryType !== 'none') {
+    violations.push(`bad:deliveryType:${String(payload.deliveryType)}`);
+  }
+  for (const bk of ['noindex', 'notifyOnSubmission', 'requireName', 'requireCompany', 'requirePhone']) {
+    if (typeof payload[bk] !== 'boolean') {
+      violations.push(`nonbool:${bk}:${typeof payload[bk]}`);
+    }
+  }
   if (payload.ownerUid !== uid) violations.push('mismatch:ownerUid');
   const maxLens: Record<string, number> = {
     title: 160, shortDescription: 500, body: 20000, category: 80, thumbnailUrl: 4096,
@@ -380,6 +397,8 @@ function findRuleViolations(payload: Record<string, any>, uid: string): string[]
     const f = payload.files[0];
     if (!f || typeof f !== 'object') violations.push('bad:files[0]');
     else {
+      const fKeys = Object.keys(f).sort().join(',');
+      if (fKeys !== 'fileId,fileName,fileSize,mimeType') violations.push(`bad:files[0].keys:${fKeys}`);
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(String(f.fileId || ''))) violations.push('bad:files[0].fileId');
       if (typeof f.fileName !== 'string' || f.fileName.length > 255) violations.push('bad:files[0].fileName');
       if (!Number.isInteger(f.fileSize) || f.fileSize < 0) violations.push('bad:files[0].fileSize');
@@ -389,9 +408,11 @@ function findRuleViolations(payload: Record<string, any>, uid: string): string[]
   return violations;
 }
 
-async function collectDiagnosticDetails(payload: Record<string, any>, uid: string) {
+async function collectDiagnosticDetails(payload: Record<string, any>, uid: string, targetId?: string) {
   let adminGet = 'unknown';
   let connGet = 'unknown';
+  let listProbe = 'unknown';
+  let docGetProbe = 'skipped';
   try {
     const s = await getDoc(doc(db, 'admins', uid));
     adminGet = s.exists() ? 'exists' : 'missing';
@@ -404,10 +425,26 @@ async function collectDiagnosticDetails(payload: Record<string, any>, uid: strin
   } catch (e: any) {
     connGet = `err:${e?.code || e?.message || 'fail'}`;
   }
+  try {
+    const ls = await getDocs(query(collection(db, 'resources'), where('slug', '==', '__diag_probe__')));
+    listProbe = `ok:${ls.size}`;
+  } catch (e: any) {
+    listProbe = `err:${e?.code || e?.message || 'fail'}`;
+  }
+  if (targetId) {
+    try {
+      const dg = await getDoc(doc(db, 'resources', targetId));
+      docGetProbe = dg.exists() ? 'exists' : 'missing';
+    } catch (e: any) {
+      docGetProbe = `err:${e?.code || e?.message || 'fail'}`;
+    }
+  }
   return {
     host: typeof window !== 'undefined' ? window.location.hostname : 'server',
     adminGet,
     connGet,
+    listProbe,
+    docGetProbe,
     violations: findRuleViolations(payload, uid),
     status: payload.status,
     deliveryType: payload.deliveryType,
@@ -447,7 +484,7 @@ export async function createResource(input: ResourceInput): Promise<Resource> {
     const snap = await getDoc(doc(db, 'resources', id));
     return normalizeResourceDoc(id, snap.data() || payload);
   } catch (error) {
-    const details = await collectDiagnosticDetails(payload, user.uid);
+    const details = await collectDiagnosticDetails(payload, user.uid, id);
     handleFirestoreError(error, OperationType.CREATE, path, details);
   }
 }
@@ -513,7 +550,7 @@ export async function updateResource(
     const updatedSnap = await getDoc(doc(db, 'resources', existing.id));
     return normalizeResourceDoc(existing.id, updatedSnap.data() || payload);
   } catch (error) {
-    const details = await collectDiagnosticDetails(payload, user.uid);
+    const details = await collectDiagnosticDetails(payload, user.uid, existing.id);
     handleFirestoreError(error, OperationType.UPDATE, path, details);
   }
 }
