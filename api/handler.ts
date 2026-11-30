@@ -1,87 +1,1800 @@
-import express, { type Request, type Response, type NextFunction } from 'express';
+// Vercel Serverless Function for Appsian Resource & Download Page Manager (/api/* & /resources/:slug)
+// Self-contained Node ESM handler with zero relative .ts imports, zero firebase-admin, and zero multer/express dependencies.
+
+import crypto from 'crypto';
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
-import { mountResourceBackendRoutes } from '../serverApp.ts';
+import { del as blobDel, get as blobGet, list as blobList, put as blobPut } from '@vercel/blob';
 
-let cachedIndexHtml: string | null = null;
-
-function createVercelApp() {
-  const app = express();
-  app.set('trust proxy', 1);
-
-  // Restore original rewritten path & query params from vercel.json ?__route=...
-  app.use((req: Request, _res: Response, next: NextFunction) => {
-    try {
-      const urlObj = new URL(req.url || '/', 'http://localhost');
-      const rewrittenRoute = urlObj.searchParams.get('__route');
-      if (rewrittenRoute && rewrittenRoute.startsWith('/')) {
-        urlObj.searchParams.delete('__route');
-        const remainingQs = urlObj.searchParams.toString();
-        req.url = remainingQs ? `${rewrittenRoute}?${remainingQs}` : rewrittenRoute;
-      }
-    } catch {
-      // Keep original URL
-    }
-    next();
-  });
-
-  mountResourceBackendRoutes(app, {
-    resolveHtmlTemplate: async (req: Request) => {
-      const distPath = path.resolve(process.cwd(), 'dist', 'index.html');
-      if (fs.existsSync(distPath)) {
-        return fs.readFileSync(distPath, 'utf8');
-      }
-      if (cachedIndexHtml) return cachedIndexHtml;
-
-      const protoHeader = req.headers['x-forwarded-proto'];
-      const proto =
-        typeof protoHeader === 'string' && protoHeader.trim()
-          ? protoHeader.split(',')[0].trim()
-          : 'https';
-      const host = req.get('host');
-      if (!host) return null;
-
-      try {
-        const res = await fetch(`${proto}://${host}/index.html`);
-        if (!res.ok) return null;
-        const html = await res.text();
-        if (html && html.includes('<html')) {
-          cachedIndexHtml = html;
-          return html;
-        }
-      } catch {
-        return null;
-      }
-      return null;
-    },
-  });
-
-  // Fallback for /resources/:slug when template isn't resolved
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    if (res.headersSent) return next();
-    if (cachedIndexHtml) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      return res.status(200).send(cachedIndexHtml);
-    }
-    return res.status(404).send('Not found');
-  });
-
-  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
-    console.error('[vercel-api] Error:', err);
-    if (req.url.startsWith('/api')) {
-      return res.status(500).json({
-        ok: false,
-        error: err?.message || 'Internal server error',
-      });
-    }
-    return res.status(500).send('Internal server error');
-  });
-
-  return app;
+interface FirebaseConfig {
+  projectId: string;
+  apiKey: string;
+  firestoreDatabaseId?: string;
 }
 
-const app = createVercelApp();
+function loadFirebaseConfig(): FirebaseConfig {
+  try {
+    const req = createRequire(import.meta.url);
+    const cfg = req('../firebase-applet-config.json');
+    if (cfg?.projectId && cfg?.apiKey) return cfg;
+  } catch {
+    // Fallback to fs read
+  }
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'firebase-applet-config.json'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (parsed?.projectId && parsed?.apiKey) return parsed;
+      }
+    } catch {
+      // Try next
+    }
+  }
+  return {
+    projectId: (process.env.FIREBASE_PROJECT_ID || 'scenic-theorem-483619-b3').trim(),
+    apiKey: (process.env.FIREBASE_API_KEY || '').trim(),
+    firestoreDatabaseId: (process.env.FIREBASE_DATABASE_ID || '(default)').trim(),
+  };
+}
 
-export default function handler(req: any, res: any) {
-  return app(req, res);
+const firebaseConfig = loadFirebaseConfig();
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'zuhayer92@gmail.com').trim().toLowerCase();
+const MAX_UPLOAD_MB = Math.max(1, Math.min(25, Number(process.env.MAX_UPLOAD_MB) || 4));
+const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+const POLICY_VERSION = '2026-11';
+
+const BLOB_FILES_META_PATH = 'appsian-private/files_meta.json';
+const BLOB_FILES_PREFIX = 'appsian-private/files/';
+const BLOB_LEADS_PATH = 'appsian-private/leads_store.json';
+
+function hasVercelBlobConfig(): boolean {
+  return Boolean(
+    (process.env.BLOB_READ_WRITE_TOKEN || '').trim() ||
+      (process.env.BLOB_STORE_ID || '').trim()
+  );
+}
+
+function getVercelBlobMissingMessage(): string {
+  return 'Vercel Blob storage is not configured yet. In Vercel Dashboard → Storage, create a Private Blob store (adds BLOB_READ_WRITE_TOKEN) and set SIGNED_URL_SECRET in Environment Variables, then redeploy.';
+}
+
+const RUNTIME_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getSigningSecret(): string {
+  const configured = (process.env.SIGNED_URL_SECRET || '').trim();
+  if (configured) return configured;
+  const blobToken = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+  if (blobToken) {
+    return crypto.createHmac('sha256', blobToken).update('appsian-signed-url-v1').digest('hex');
+  }
+  return RUNTIME_SECRET;
+}
+
+// ---------- Firebase Auth ID Token Verification (Pure Node crypto, zero IAM/firebase-admin) ----------
+let cachedCerts: Record<string, string> = {};
+let certsExpiresAt = 0;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (Date.now() < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+  const res = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase public keys (${res.status})`);
+  }
+  const json = (await res.json()) as Record<string, string>;
+  const cc = res.headers.get('cache-control') || '';
+  const match = cc.match(/max-age=(\d+)/i);
+  const maxAgeSec = match ? Number(match[1]) : 3600;
+  cachedCerts = json;
+  certsExpiresAt = Date.now() + Math.max(60, maxAgeSec) * 1000;
+  return cachedCerts;
+}
+
+function decodeBase64Url(input: string): Buffer {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  return Buffer.from(normalized + '='.repeat(padLen), 'base64');
+}
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  email_verified: boolean;
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseUser> {
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new Error('Malformed token');
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(decodeBase64Url(headerB64).toString('utf8'));
+  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8'));
+
+  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string') {
+    throw new Error('Invalid token algorithm or key id');
+  }
+
+  const certs = await getFirebasePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Unknown signing key');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signature = decodeBase64Url(sigB64);
+  if (!verifier.verify(certPem, signature)) {
+    throw new Error('Invalid token signature');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 60) {
+    throw new Error('Token expired');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Token issued in the future');
+  }
+  if (payload.aud !== firebaseConfig.projectId) {
+    throw new Error('Token audience mismatch');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${firebaseConfig.projectId}`) {
+    throw new Error('Token issuer mismatch');
+  }
+  if (typeof payload.sub !== 'string' || !payload.sub) {
+    throw new Error('Missing subject');
+  }
+
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : '',
+    email_verified: payload.email_verified === true,
+  };
+}
+
+async function authenticateAdmin(req: any): Promise<{ ok: true; user: VerifiedFirebaseUser } | { ok: false; status: number; error: string }> {
+  const authHeader = String(req.headers?.authorization || '');
+  if (!authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Unauthorized: missing token' };
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  try {
+    const decoded = await verifyFirebaseIdToken(token);
+    if (!decoded.email_verified || decoded.email.toLowerCase() !== ADMIN_EMAIL) {
+      return { ok: false, status: 403, error: 'Forbidden: admin access required' };
+    }
+    return { ok: true, user: decoded };
+  } catch {
+    return { ok: false, status: 401, error: 'Unauthorized: invalid token' };
+  }
+}
+
+// ---------- Request Helpers ----------
+async function readRawBodyBuffer(req: any, maxBytes: number): Promise<Buffer> {
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > maxBytes) throw new Error('PAYLOAD_TOO_LARGE');
+    return req.body;
+  }
+  if (typeof req.body === 'string') {
+    const buf = Buffer.from(req.body, 'utf8');
+    if (buf.length > maxBytes) throw new Error('PAYLOAD_TOO_LARGE');
+    return buf;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error('PAYLOAD_TOO_LARGE');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody(req: any, maxBytes = 65536): Promise<any> {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return req.body;
+  }
+  const buf = await readRawBodyBuffer(req, maxBytes);
+  if (!buf.length) return {};
+  return JSON.parse(buf.toString('utf8'));
+}
+
+function sendJson(res: any, status: number, body: unknown) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(body));
+}
+
+function sendText(res: any, status: number, text: string, contentType = 'text/plain; charset=utf-8') {
+  res.statusCode = status;
+  res.setHeader('Content-Type', contentType);
+  res.end(text);
+}
+
+function getClientIp(req: any): string {
+  const forwarded = req.headers?.['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function getRequestOrigin(req: any): string {
+  const protoHeader = req.headers?.['x-forwarded-proto'];
+  const proto =
+    typeof protoHeader === 'string' && protoHeader.trim()
+      ? protoHeader.split(',')[0].trim()
+      : 'https';
+  const host = req.headers?.host || 'localhost:3000';
+  return `${proto}://${host}`;
+}
+
+// ---------- Vercel Blob Storage Helpers ----------
+interface PrivateFileRecord {
+  fileId: string;
+  fileName: string;
+  safeExt: string;
+  mimeType: string;
+  fileSize: number;
+  storedName: string;
+  blobPathname?: string;
+  blobUrl?: string;
+  blobAccess?: 'private' | 'public';
+  uploadedBy: string;
+  createdAt: string;
+}
+
+interface SubmissionRecord {
+  id: string;
+  resourceId: string;
+  resourceSlug: string;
+  resourceTitle: string;
+  email: string;
+  name: string;
+  company: string;
+  phone: string;
+  agreedPrivacy: boolean;
+  consentMarketing: boolean;
+  consentTimestamp: string;
+  policyVersion: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+  repeatCount: number;
+  seen: boolean;
+  createdAt: string;
+  lastRequestedAt: string;
+}
+
+interface ResourceEventRecord {
+  id: string;
+  resourceId: string;
+  resourceSlug: string;
+  eventType: 'view' | 'download';
+  visitorId: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+  createdAt: string;
+}
+
+interface LeadsStoreData {
+  submissions: SubmissionRecord[];
+  events: ResourceEventRecord[];
+}
+
+async function readStreamToBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
+}
+
+async function putBlobSmart(
+  pathname: string,
+  body: Buffer | string,
+  contentType: string,
+  allowOverwrite = false
+): Promise<{ url: string; pathname: string; access: 'private' | 'public' }> {
+  try {
+    const res = await blobPut(pathname, body, {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite,
+      contentType,
+    });
+    return { url: res.url, pathname: res.pathname, access: 'private' };
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('public store') || msg.includes('access must be')) {
+      const res = await blobPut(pathname, body, {
+        access: 'public',
+        addRandomSuffix: false,
+        allowOverwrite,
+        contentType,
+      });
+      return { url: res.url, pathname: res.pathname, access: 'public' };
+    }
+    throw err;
+  }
+}
+
+async function readBlobJson<T>(pathname: string, fallback: T): Promise<T> {
+  if (!hasVercelBlobConfig()) return fallback;
+  try {
+    const { blobs } = await blobList({ prefix: pathname, limit: 5 });
+    const exact = blobs.find((b) => b.pathname === pathname);
+    if (!exact) return fallback;
+
+    let raw = '';
+    try {
+      const res = await blobGet(pathname, { access: 'private' });
+      if (res?.stream) {
+        raw = (await readStreamToBuffer(res.stream)).toString('utf8');
+      }
+    } catch {
+      const res = await fetch(exact.url, { cache: 'no-store' });
+      if (res.ok) raw = await res.text();
+    }
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeBlobJson(pathname: string, payload: unknown): Promise<void> {
+  await putBlobSmart(pathname, JSON.stringify(payload, null, 2), 'application/json', true);
+}
+
+async function readFilesMeta(): Promise<Record<string, PrivateFileRecord>> {
+  const data = await readBlobJson<Record<string, PrivateFileRecord>>(BLOB_FILES_META_PATH, {});
+  return data && typeof data === 'object' ? data : {};
+}
+
+async function writeFilesMeta(meta: Record<string, PrivateFileRecord>): Promise<void> {
+  await writeBlobJson(BLOB_FILES_META_PATH, meta);
+}
+
+async function readLeadsStore(): Promise<LeadsStoreData> {
+  const data = await readBlobJson<Partial<LeadsStoreData>>(BLOB_LEADS_PATH, {});
+  return {
+    submissions: Array.isArray(data?.submissions) ? data.submissions : [],
+    events: Array.isArray(data?.events) ? data.events : [],
+  };
+}
+
+async function writeLeadsStore(data: LeadsStoreData): Promise<void> {
+  if (!hasVercelBlobConfig()) return;
+  await writeBlobJson(BLOB_LEADS_PATH, data);
+}
+
+// ---------- File Validation & Signed URLs ----------
+const ALLOWED_TYPES: Record<string, string[]> = {
+  pdf: ['application/pdf'],
+  zip: [
+    'application/zip',
+    'application/x-zip-compressed',
+    'multipart/x-zip',
+    'application/octet-stream',
+  ],
+  json: ['application/json', 'text/json', 'text/plain', 'application/octet-stream'],
+  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  csv: ['text/csv', 'application/csv', 'application/vnd.ms-excel', 'text/plain'],
+  txt: ['text/plain'],
+  png: ['image/png'],
+  jpg: ['image/jpeg', 'image/jpg'],
+  jpeg: ['image/jpeg', 'image/jpg'],
+};
+
+const BLOCKED_EXTENSIONS = new Set([
+  'exe', 'bat', 'cmd', 'sh', 'bash', 'zsh', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
+  'php', 'py', 'rb', 'pl', 'msi', 'dll', 'scr', 'vbs', 'vbe', 'ps1', 'psm1',
+  'html', 'htm', 'svg', 'jar', 'com', 'app', 'dmg', 'pkg', 'deb', 'rpm',
+]);
+
+function sanitizeDisplayFileName(rawName: string): string {
+  const base = path.basename(rawName || 'download');
+  const cleaned = base.replace(/[^\w.\-() ]+/g, '_').slice(0, 200);
+  return cleaned || 'resource-file';
+}
+
+function validateFileBuffer(ext: string, buf: Buffer): string | null {
+  if (!buf || buf.length === 0) return 'File is empty.';
+  if (ext === 'pdf') {
+    if (buf.subarray(0, 4).toString('ascii') !== '%PDF') {
+      return 'File content does not match PDF signature.';
+    }
+  } else if (ext === 'png') {
+    const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    if (buf.length < 8 || !buf.subarray(0, 8).equals(sig)) {
+      return 'File content does not match PNG signature.';
+    }
+  } else if (ext === 'jpg' || ext === 'jpeg') {
+    if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+      return 'File content does not match JPG signature.';
+    }
+  } else if (ext === 'zip' || ext === 'docx' || ext === 'xlsx') {
+    if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+      return `File content does not match ${ext.toUpperCase()} archive signature.`;
+    }
+  } else if (ext === 'json') {
+    try {
+      const cleaned = buf.toString('utf8').replace(/^\uFEFF/, '').trim();
+      JSON.parse(cleaned);
+    } catch {
+      return 'JSON file contains invalid JSON syntax.';
+    }
+  }
+  return null;
+}
+
+function signDownloadPayload(fileId: string, expMs: number, scope: string): string {
+  return crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(`${fileId}.${scope}.${expMs}`)
+    .digest('hex');
+}
+
+function createSignedDownloadUrl(
+  fileId: string,
+  expiresInMinutes = 10,
+  scope = 'admin-test'
+): { downloadUrl: string; expiresAt: string } {
+  const expMs = Date.now() + Math.max(1, Math.min(60, expiresInMinutes)) * 60 * 1000;
+  const sig = signDownloadPayload(fileId, expMs, scope);
+  return {
+    downloadUrl: `/api/download?fileId=${encodeURIComponent(fileId)}&scope=${encodeURIComponent(
+      scope
+    )}&exp=${expMs}&sig=${sig}`,
+    expiresAt: new Date(expMs).toISOString(),
+  };
+}
+
+// ---------- Firestore REST Helpers ----------
+const FIRESTORE_DB_ID =
+  firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+    ? firebaseConfig.firestoreDatabaseId
+    : '(default)';
+const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${encodeURIComponent(
+  FIRESTORE_DB_ID
+)}/documents`;
+
+function decodeFirestoreValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return arr.map((item: any) => decodeFirestoreValue(item));
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeFirestoreDoc(docObj: any): Record<string, any> | null {
+  if (!docObj || !docObj.fields) return null;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(docObj.fields)) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  if (!out.id && typeof docObj.name === 'string') {
+    out.id = docObj.name.split('/').pop() || '';
+  }
+  return out;
+}
+
+interface ResourceFileRef {
+  fileId: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+}
+
+interface FirestoreResourceDoc {
+  id: string;
+  slug: string;
+  title: string;
+  shortDescription: string;
+  body: string;
+  category: string;
+  thumbnailUrl: string;
+  status: 'draft' | 'published';
+  deliveryType: 'file' | 'external' | 'none';
+  storageFileId: string;
+  storageFileName: string;
+  storageFileSize: number;
+  storageMimeType: string;
+  files: ResourceFileRef[];
+  externalUrl: string;
+  ogTitle: string;
+  ogDescription: string;
+  ogImage: string;
+  noindex: boolean;
+  ctaButtonText: string;
+  successTitle: string;
+  successMessage: string;
+  downloadButtonText: string;
+  requireName: boolean;
+  requireCompany: boolean;
+  requirePhone: boolean;
+  dataRetentionNote: string;
+  notifyOnSubmission: boolean;
+  secondaryCtaLabel: string;
+  secondaryCtaUrl: string;
+  expiresAt: string;
+  redirectUrl: string;
+}
+
+function normalizeResourceFields(raw: Record<string, any>): FirestoreResourceDoc {
+  return {
+    id: String(raw.id || ''),
+    slug: String(raw.slug || ''),
+    title: String(raw.title || ''),
+    shortDescription: String(raw.shortDescription || ''),
+    body: String(raw.body || ''),
+    category: String(raw.category || ''),
+    thumbnailUrl: String(raw.thumbnailUrl || ''),
+    status: raw.status === 'published' ? 'published' : 'draft',
+    deliveryType:
+      raw.deliveryType === 'external' || raw.deliveryType === 'none'
+        ? raw.deliveryType
+        : 'file',
+    storageFileId: String(raw.storageFileId || ''),
+    storageFileName: String(raw.storageFileName || ''),
+    storageFileSize: Number(raw.storageFileSize || 0),
+    storageMimeType: String(raw.storageMimeType || ''),
+    files: Array.isArray(raw.files) ? raw.files : [],
+    externalUrl: String(raw.externalUrl || ''),
+    ogTitle: String(raw.ogTitle || ''),
+    ogDescription: String(raw.ogDescription || ''),
+    ogImage: String(raw.ogImage || ''),
+    noindex: Boolean(raw.noindex),
+    ctaButtonText: String(raw.ctaButtonText || 'Get Free Resource'),
+    successTitle: String(raw.successTitle || ''),
+    successMessage: String(raw.successMessage || ''),
+    downloadButtonText: String(raw.downloadButtonText || ''),
+    requireName: raw.requireName !== undefined ? Boolean(raw.requireName) : true,
+    requireCompany: Boolean(raw.requireCompany),
+    requirePhone: Boolean(raw.requirePhone),
+    dataRetentionNote: String(raw.dataRetentionNote || ''),
+    notifyOnSubmission:
+      raw.notifyOnSubmission !== undefined ? Boolean(raw.notifyOnSubmission) : true,
+    secondaryCtaLabel: String(raw.secondaryCtaLabel || ''),
+    secondaryCtaUrl: String(raw.secondaryCtaUrl || ''),
+    expiresAt: String(raw.expiresAt || ''),
+    redirectUrl: String(raw.redirectUrl || ''),
+  };
+}
+
+function sanitizeSafeNavUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function isResourceExpired(expiresAt: string): boolean {
+  const trimmed = String(expiresAt || '').trim();
+  if (!trimmed) return false;
+  const endOfDayIso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T23:59:59.999Z` : trimmed;
+  const ms = Date.parse(endOfDayIso);
+  if (!Number.isFinite(ms)) return false;
+  return Date.now() > ms;
+}
+
+async function lookupSlugRedirect(slug: string): Promise<string | null> {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length < 3 || slug.length > 60) {
+    return null;
+  }
+  try {
+    const res = await fetch(
+      `${FIRESTORE_BASE_URL}/slug_redirects/${encodeURIComponent(slug)}?key=${encodeURIComponent(
+        firebaseConfig.apiKey
+      )}`
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const decoded = decodeFirestoreDoc(data);
+    const target = decoded?.targetSlug;
+    return typeof target === 'string' && target.trim() ? target.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function lookupPublishedResourceBySlug(slug: string): Promise<FirestoreResourceDoc | null> {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length < 3 || slug.length > 60) {
+    return null;
+  }
+  const runUrl = `${FIRESTORE_BASE_URL}:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  try {
+    const compositeRes = await fetch(runUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'resources' }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                { fieldFilter: { field: { fieldPath: 'slug' }, op: 'EQUAL', value: { stringValue: slug } } },
+                { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'published' } } },
+              ],
+            },
+          },
+          limit: 1,
+        },
+      }),
+    });
+
+    if (compositeRes.ok) {
+      const rows = (await compositeRes.json()) as any[];
+      for (const row of rows) {
+        if (row?.document) {
+          const decoded = decodeFirestoreDoc(row.document);
+          if (decoded && decoded.status === 'published') return normalizeResourceFields(decoded);
+        }
+      }
+      return null;
+    }
+
+    const fallbackRes = await fetch(runUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'resources' }],
+          where: { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'published' } } },
+        },
+      }),
+    });
+    if (!fallbackRes.ok) return null;
+    const rows = (await fallbackRes.json()) as any[];
+    for (const row of rows) {
+      if (row?.document) {
+        const decoded = decodeFirestoreDoc(row.document);
+        if (decoded && decoded.status === 'published' && decoded.slug === slug) {
+          return normalizeResourceFields(decoded);
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- Attribution, Rate Limit, CSV & Notifications ----------
+const submitRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkResourceSubmitRateLimit(ip: string, slug: string): boolean {
+  const key = `${ip}::${slug}`;
+  const now = Date.now();
+  const entry = submitRateMap.get(key);
+  if (!entry || now > entry.resetAt) {
+    submitRateMap.set(key, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 8) return false;
+  entry.count += 1;
+  return true;
+}
+
+const BOT_UA_REGEX =
+  /bot|crawler|spider|slurp|linkedinbot|facebookexternalhit|facebot|twitterbot|slackbot|whatsapp|telegrambot|discordbot|pinterest|curl|wget|python-requests|python-urllib|axios|node-fetch|undici|go-http-client|headlesschrome|phantomjs|lighthouse|pagespeed|pingdom|uptimerobot/i;
+
+function isBotUserAgent(ua: string | undefined): boolean {
+  return !ua || !ua.trim() || BOT_UA_REGEX.test(ua);
+}
+
+function cleanUtmField(val: unknown, maxLen = 120): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function escapeCsvCell(raw: string): string {
+  let str = String(raw ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+  if (/[",\r\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
+  return str;
+}
+
+function buildSubmissionsCsv(submissions: SubmissionRecord[]): string {
+  const headers = [
+    'Lead ID', 'Resource Title', 'Resource Slug', 'Email', 'Name', 'Company', 'Phone',
+    'Repeat Requests', 'Agreed Privacy Policy', 'Marketing Consent', 'Policy Version',
+    'Consent Timestamp (UTC)', 'UTM Source', 'UTM Medium', 'UTM Campaign', 'UTM Content',
+    'Referrer', 'First Submitted At', 'Last Requested At',
+  ];
+  const rows = submissions.map((s) =>
+    [
+      s.id, s.resourceTitle, s.resourceSlug, s.email, s.name, s.company, s.phone,
+      String(s.repeatCount || 1), s.agreedPrivacy ? 'yes' : 'no', s.consentMarketing ? 'yes' : 'no',
+      s.policyVersion, s.consentTimestamp, s.utmSource, s.utmMedium, s.utmCampaign,
+      s.utmContent, s.referrer, s.createdAt, s.lastRequestedAt,
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+  return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+}
+
+function escapeTelegramHtml(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function sendResourceLeadNotifications(submission: SubmissionRecord, isRepeatRequest: boolean) {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+
+  if (botToken && chatId) {
+    const lines = [
+      isRepeatRequest ? '🔁 <b>Repeat Resource Request</b>' : '📥 <b>New Resource Lead</b>',
+      `<b>Resource:</b> ${escapeTelegramHtml(submission.resourceTitle)} (/resources/${escapeTelegramHtml(submission.resourceSlug)})`,
+      `<b>Email:</b> ${escapeTelegramHtml(submission.email)}`,
+    ];
+    if (submission.name) lines.push(`<b>Name:</b> ${escapeTelegramHtml(submission.name)}`);
+    if (submission.company) lines.push(`<b>Company:</b> ${escapeTelegramHtml(submission.company)}`);
+    if (submission.phone) lines.push(`<b>Phone:</b> ${escapeTelegramHtml(submission.phone)}`);
+    lines.push(`<b>Marketing opt-in:</b> ${submission.consentMarketing ? 'Yes' : 'No'}`);
+    if (submission.utmSource) {
+      lines.push(
+        `<b>UTM:</b> ${escapeTelegramHtml(
+          [submission.utmSource, submission.utmMedium, submission.utmCampaign].filter(Boolean).join(' / ')
+        )}`
+      );
+    }
+    if (isRepeatRequest) lines.push(`<b>Total requests by this email:</b> ${submission.repeatCount}`);
+    lines.push(`<b>Time (UTC):</b> ${submission.lastRequestedAt}`);
+
+    try {
+      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: lines.join('\n').slice(0, 3900),
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+      });
+    } catch (err) {
+      console.error('[notify] Telegram error:', err);
+    }
+  }
+
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const emailTo = (process.env.NOTIFICATION_EMAIL_TO || '').trim();
+  const emailFrom = (process.env.NOTIFICATION_EMAIL_FROM || '').trim();
+
+  if (resendKey && emailTo && emailFrom) {
+    const subject = `${isRepeatRequest ? '[Repeat] ' : ''}New resource submission: ${submission.resourceTitle}`;
+    const utmSummary = [
+      submission.utmSource ? `source=${submission.utmSource}` : null,
+      submission.utmMedium ? `medium=${submission.utmMedium}` : null,
+      submission.utmCampaign ? `campaign=${submission.utmCampaign}` : null,
+      submission.utmContent ? `content=${submission.utmContent}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    const textBody = [
+      `${isRepeatRequest ? 'Repeat resource submission' : 'New resource submission'} on Appsian`,
+      ``,
+      `Resource requested: ${submission.resourceTitle} (/resources/${submission.resourceSlug})`,
+      submission.name ? `Visitor name: ${submission.name}` : null,
+      `Visitor email: ${submission.email}`,
+      submission.company ? `Company: ${submission.company}` : null,
+      submission.phone ? `Phone: ${submission.phone}` : null,
+      `Marketing opt-in: ${submission.consentMarketing ? 'Yes' : 'No'}`,
+      utmSummary ? `UTM: ${utmSummary}` : null,
+      submission.referrer ? `Referrer: ${submission.referrer}` : null,
+      `Submission date (UTC): ${submission.lastRequestedAt}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ from: emailFrom, to: [emailTo], subject, text: textBody }),
+      });
+    } catch (err) {
+      console.error('[notify] Resend error:', err);
+    }
+  }
+}
+
+// ---------- HTML Template & OG Meta Injection ----------
+let cachedIndexHtml: string | null = null;
+
+async function resolveHtmlTemplate(req: any): Promise<string | null> {
+  const distPath = path.resolve(process.cwd(), 'dist', 'index.html');
+  if (fs.existsSync(distPath)) {
+    return fs.readFileSync(distPath, 'utf8');
+  }
+  if (cachedIndexHtml) return cachedIndexHtml;
+
+  const origin = getRequestOrigin(req);
+  try {
+    const res = await fetch(`${origin}/index.html`);
+    if (!res.ok) return null;
+    const html = await res.text();
+    if (html && html.includes('<html')) {
+      cachedIndexHtml = html;
+      return html;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function escapeHtmlAttr(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function injectMetaTagsIntoHtml(
+  html: string,
+  meta: {
+    title: string;
+    description: string;
+    ogTitle: string;
+    ogDescription: string;
+    ogImage: string;
+    ogUrl: string;
+    noindex: boolean;
+  }
+): string {
+  const safeTitle = escapeHtmlAttr(meta.title);
+  const safeDesc = escapeHtmlAttr(meta.description);
+  const safeOgTitle = escapeHtmlAttr(meta.ogTitle);
+  const safeOgDesc = escapeHtmlAttr(meta.ogDescription);
+  const safeOgUrl = escapeHtmlAttr(meta.ogUrl);
+  const safeOgImage = meta.ogImage ? escapeHtmlAttr(meta.ogImage) : '';
+
+  const out = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${safeOgTitle}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${safeOgDesc}" />`
+    );
+
+  const extraTags: string[] = [
+    `<meta property="og:url" content="${safeOgUrl}" />`,
+    `<meta name="twitter:title" content="${safeOgTitle}" />`,
+    `<meta name="twitter:description" content="${safeOgDesc}" />`,
+  ];
+  if (safeOgImage) {
+    extraTags.push(`<meta property="og:image" content="${safeOgImage}" />`);
+    extraTags.push(`<meta name="twitter:image" content="${safeOgImage}" />`);
+  }
+  if (meta.noindex) {
+    extraTags.push(`<meta name="robots" content="noindex, nofollow" />`);
+  }
+
+  return out.replace('</head>', `    ${extraTags.join('\n    ')}\n  </head>`);
+}
+
+// ---------- Main Serverless Request Router ----------
+export default async function handler(req: any, res: any) {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    const rewrittenRoute = urlObj.searchParams.get('__route');
+    if (rewrittenRoute && rewrittenRoute.startsWith('/')) {
+      urlObj.searchParams.delete('__route');
+      const remaining = urlObj.searchParams.toString();
+      const restoredUrl = remaining ? `${rewrittenRoute}?${remaining}` : rewrittenRoute;
+      urlObj.pathname = rewrittenRoute;
+      req.url = restoredUrl;
+    }
+
+    const pathname = urlObj.pathname;
+    const method = String(req.method || 'GET').toUpperCase();
+
+    // 1. Public Resource Metadata: GET /api/public/resources/:slug
+    const pubMatch = pathname.match(/^\/api\/public\/resources\/([^/]+)$/);
+    if (pubMatch && method === 'GET') {
+      const slug = decodeURIComponent(pubMatch[1]).trim().toLowerCase();
+      const redirectTarget = await lookupSlugRedirect(slug);
+      if (redirectTarget && redirectTarget !== slug) {
+        return sendJson(res, 200, { ok: true, redirectTo: redirectTarget });
+      }
+      const resource = await lookupPublishedResourceBySlug(slug);
+      if (!resource) {
+        return sendJson(res, 404, { ok: false, error: 'Resource not found.' });
+      }
+      if (isResourceExpired(resource.expiresAt)) {
+        return sendJson(res, 410, {
+          ok: false,
+          expired: true,
+          error: 'This resource is no longer available.',
+        });
+      }
+      const fileList =
+        resource.files && resource.files.length > 0
+          ? resource.files
+          : resource.storageFileId
+          ? [{ fileId: resource.storageFileId, fileName: resource.storageFileName }]
+          : [];
+      return sendJson(res, 200, {
+        ok: true,
+        resource: {
+          id: resource.id,
+          slug: resource.slug,
+          title: resource.title,
+          shortDescription: resource.shortDescription,
+          body: resource.body,
+          category: resource.category,
+          thumbnailUrl: sanitizeSafeNavUrl(resource.thumbnailUrl),
+          deliveryType: resource.deliveryType,
+          fileCount: resource.deliveryType === 'file' ? fileList.length : 0,
+          ctaButtonText: resource.ctaButtonText || 'Get Free Resource',
+          successTitle: resource.successTitle,
+          successMessage: resource.successMessage,
+          downloadButtonText: resource.downloadButtonText,
+          requireName: resource.requireName,
+          requireCompany: resource.requireCompany,
+          requirePhone: resource.requirePhone,
+          dataRetentionNote: resource.dataRetentionNote,
+          secondaryCtaLabel: resource.secondaryCtaLabel,
+          secondaryCtaUrl: sanitizeSafeNavUrl(resource.secondaryCtaUrl),
+          noindex: resource.noindex,
+          ogTitle: resource.ogTitle,
+          ogDescription: resource.ogDescription,
+          ogImage: sanitizeSafeNavUrl(resource.ogImage),
+        },
+        turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
+      });
+    }
+
+    // 2. Anonymous View Tracking: POST /api/resources/:slug/view
+    const viewMatch = pathname.match(/^\/api\/resources\/([^/]+)\/view$/);
+    if (viewMatch && method === 'POST') {
+      if (isBotUserAgent(req.headers?.['user-agent'])) {
+        return sendJson(res, 200, { ok: true, ignored: 'bot' });
+      }
+      const slug = decodeURIComponent(viewMatch[1]).trim().toLowerCase();
+      const body = await readJsonBody(req, 10240);
+      const visitorId = cleanUtmField(body?.visitorId, 80);
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid visitor identifier' });
+      }
+      const resource = await lookupPublishedResourceBySlug(slug);
+      if (!resource || isResourceExpired(resource.expiresAt)) {
+        return sendJson(res, 404, { ok: false });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 200, { ok: true, recorded: false });
+      }
+      const store = await readLeadsStore();
+      const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+      const already = store.events.some(
+        (ev) =>
+          ev.eventType === 'view' &&
+          ev.resourceId === resource.id &&
+          ev.visitorId === visitorId &&
+          Date.parse(ev.createdAt) >= cutoffMs
+      );
+      if (already) return sendJson(res, 200, { ok: true, recorded: false });
+
+      store.events.push({
+        id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
+        resourceId: resource.id,
+        resourceSlug: resource.slug,
+        eventType: 'view',
+        visitorId,
+        utmSource: cleanUtmField(body?.utmSource),
+        utmMedium: cleanUtmField(body?.utmMedium),
+        utmCampaign: cleanUtmField(body?.utmCampaign),
+        utmContent: cleanUtmField(body?.utmContent),
+        referrer: cleanUtmField(body?.referrer, 300),
+        createdAt: new Date().toISOString(),
+      });
+      if (store.events.length > 50000) store.events = store.events.slice(-50000);
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, recorded: true });
+    }
+
+    // 3. Lead Form Submission: POST /api/resources/:slug/submit
+    const submitMatch = pathname.match(/^\/api\/resources\/([^/]+)\/submit$/);
+    if (submitMatch && method === 'POST') {
+      const slug = decodeURIComponent(submitMatch[1]).trim().toLowerCase();
+      const body = await readJsonBody(req, 20480);
+
+      if (typeof body?.hp === 'string' && body.hp.trim().length > 0) {
+        return sendJson(res, 200, { ok: true, honeypot: true, downloads: [] });
+      }
+
+      const clientIp = getClientIp(req);
+      if (!checkResourceSubmitRateLimit(clientIp, slug)) {
+        return sendJson(res, 429, {
+          ok: false,
+          error: 'Too many requests for this resource. Please try again in 15 minutes.',
+        });
+      }
+
+      const resource = await lookupPublishedResourceBySlug(slug);
+      if (!resource) {
+        return sendJson(res, 404, { ok: false, error: 'Resource not found.' });
+      }
+      if (isResourceExpired(resource.expiresAt)) {
+        return sendJson(res, 410, {
+          ok: false,
+          error: 'This resource has expired and is no longer accepting submissions.',
+        });
+      }
+
+      const turnstileSecret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+      if (turnstileSecret) {
+        const token = typeof body.turnstileToken === 'string' ? body.turnstileToken.trim() : '';
+        if (!token) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'Please complete the security verification check.',
+          });
+        }
+        const verifyRes = await fetch(
+          'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ secret: turnstileSecret, response: token, remoteip: clientIp }),
+          }
+        );
+        const verifyJson = (await verifyRes.json()) as { success?: boolean };
+        if (!verifyJson?.success) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'Security verification failed. Please refresh and try again.',
+          });
+        }
+      }
+
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return sendJson(res, 400, { ok: false, error: 'Please enter a valid email address.' });
+      }
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 160) : '';
+      const company = typeof body.company === 'string' ? body.company.trim().slice(0, 160) : '';
+      const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 60) : '';
+
+      if (resource.requireName && !name) {
+        return sendJson(res, 400, { ok: false, error: 'Please enter your name.' });
+      }
+      if (resource.requireCompany && !company) {
+        return sendJson(res, 400, { ok: false, error: 'Please enter your company name.' });
+      }
+      if (resource.requirePhone && !phone) {
+        return sendJson(res, 400, { ok: false, error: 'Please enter your phone number.' });
+      }
+      if (body.agreedPrivacy !== true) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Please agree to the Privacy Policy before continuing.',
+        });
+      }
+
+      const consentMarketing = body.consentMarketing === true;
+      const meta = await readFilesMeta();
+      const downloads: {
+        fileName: string;
+        fileSize: number;
+        downloadUrl: string;
+        expiresAt: string;
+      }[] = [];
+
+      if (resource.deliveryType === 'file') {
+        const candidateFiles: ResourceFileRef[] =
+          resource.files && resource.files.length > 0
+            ? resource.files
+            : resource.storageFileId
+            ? [
+                {
+                  fileId: resource.storageFileId,
+                  fileName: resource.storageFileName || 'resource-file',
+                  fileSize: resource.storageFileSize || 0,
+                  mimeType: resource.storageMimeType || 'application/octet-stream',
+                },
+              ]
+            : [];
+
+        for (const f of candidateFiles) {
+          if (f.fileId && meta[f.fileId]) {
+            const signed = createSignedDownloadUrl(f.fileId, 10, resource.slug);
+            downloads.push({
+              fileName: meta[f.fileId].fileName || f.fileName,
+              fileSize: meta[f.fileId].fileSize || f.fileSize,
+              downloadUrl: signed.downloadUrl,
+              expiresAt: signed.expiresAt,
+            });
+          }
+        }
+      }
+
+      const externalUrl =
+        resource.deliveryType === 'external' ? sanitizeSafeNavUrl(resource.externalUrl) : '';
+      const redirectUrl = sanitizeSafeNavUrl(resource.redirectUrl);
+      const downloadsIssuedCount =
+        resource.deliveryType === 'file' ? downloads.length : externalUrl ? 1 : 0;
+
+      const store = await readLeadsStore();
+      const nowIso = new Date().toISOString();
+      const existingIndex = store.submissions.findIndex(
+        (s) => s.resourceId === resource.id && s.email === email
+      );
+
+      let submission: SubmissionRecord;
+      let isRepeatRequest = false;
+      const utmSource = cleanUtmField(body.utmSource);
+      const utmMedium = cleanUtmField(body.utmMedium);
+      const utmCampaign = cleanUtmField(body.utmCampaign);
+      const utmContent = cleanUtmField(body.utmContent);
+      const referrer = cleanUtmField(body.referrer, 300);
+
+      if (existingIndex >= 0) {
+        isRepeatRequest = true;
+        const prev = store.submissions[existingIndex];
+        submission = {
+          ...prev,
+          resourceSlug: resource.slug,
+          resourceTitle: resource.title,
+          name: name || prev.name,
+          company: company || prev.company,
+          phone: phone || prev.phone,
+          agreedPrivacy: true,
+          consentMarketing: prev.consentMarketing || consentMarketing,
+          consentTimestamp: nowIso,
+          policyVersion: POLICY_VERSION,
+          utmSource: prev.utmSource || utmSource,
+          utmMedium: prev.utmMedium || utmMedium,
+          utmCampaign: prev.utmCampaign || utmCampaign,
+          utmContent: prev.utmContent || utmContent,
+          referrer: prev.referrer || referrer,
+          repeatCount: (prev.repeatCount || 1) + 1,
+          seen: false,
+          lastRequestedAt: nowIso,
+        };
+        store.submissions[existingIndex] = submission;
+      } else {
+        submission = {
+          id: `sub_${crypto.randomUUID().replace(/-/g, '')}`,
+          resourceId: resource.id,
+          resourceSlug: resource.slug,
+          resourceTitle: resource.title,
+          email,
+          name,
+          company,
+          phone,
+          agreedPrivacy: true,
+          consentMarketing,
+          consentTimestamp: nowIso,
+          policyVersion: POLICY_VERSION,
+          utmSource,
+          utmMedium,
+          utmCampaign,
+          utmContent,
+          referrer,
+          repeatCount: 1,
+          seen: false,
+          createdAt: nowIso,
+          lastRequestedAt: nowIso,
+        };
+        store.submissions.unshift(submission);
+      }
+
+      for (let i = 0; i < downloadsIssuedCount; i++) {
+        store.events.push({
+          id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
+          resourceId: resource.id,
+          resourceSlug: resource.slug,
+          eventType: 'download',
+          visitorId: '',
+          utmSource,
+          utmMedium,
+          utmCampaign,
+          utmContent,
+          referrer,
+          createdAt: nowIso,
+        });
+      }
+      if (store.events.length > 50000) store.events = store.events.slice(-50000);
+      await writeLeadsStore(store);
+
+      if (resource.notifyOnSubmission) {
+        await sendResourceLeadNotifications(submission, isRepeatRequest);
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        isRepeatRequest,
+        deliveryType: resource.deliveryType,
+        successTitle: resource.successTitle,
+        successMessage: resource.successMessage,
+        downloadButtonText: resource.downloadButtonText,
+        downloads,
+        externalUrl,
+        redirectUrl,
+      });
+    }
+
+    // 4. Admin Private File Upload: POST /api/admin/upload
+    if (pathname === '/api/admin/upload' && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 503, { ok: false, error: getVercelBlobMissingMessage() });
+      }
+
+      const contentType = String(req.headers?.['content-type'] || '');
+      if (!contentType.toLowerCase().includes('multipart/form-data')) {
+        return sendJson(res, 400, { ok: false, error: 'Expected multipart/form-data upload.' });
+      }
+
+      let rawBuf: Buffer;
+      try {
+        rawBuf = await readRawBodyBuffer(req, MAX_UPLOAD_BYTES);
+      } catch (err: any) {
+        if (err?.message === 'PAYLOAD_TOO_LARGE') {
+          return sendJson(res, 413, {
+            ok: false,
+            error: `File exceeds the ${MAX_UPLOAD_MB} MB size limit.`,
+          });
+        }
+        throw err;
+      }
+
+      const form = await new Response(new Uint8Array(rawBuf), {
+        headers: { 'content-type': contentType },
+      }).formData();
+      const uploadedEntry = form.get('file');
+      if (!uploadedEntry || typeof uploadedEntry === 'string') {
+        return sendJson(res, 400, { ok: false, error: 'No file provided.' });
+      }
+
+      const fileBuf = Buffer.from(await uploadedEntry.arrayBuffer());
+      const displayName = sanitizeDisplayFileName(uploadedEntry.name || 'resource-file');
+      const rawExt = path.extname(displayName).replace('.', '').toLowerCase();
+
+      if (!rawExt || BLOCKED_EXTENSIONS.has(rawExt)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Executable and script files are strictly blocked.',
+        });
+      }
+
+      const allowedMimes = ALLOWED_TYPES[rawExt];
+      if (!allowedMimes) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Unsupported file type. Allowed: pdf, zip, json, docx, xlsx, csv, txt, png, jpg.',
+        });
+      }
+
+      const incomingMime = String(uploadedEntry.type || '').toLowerCase();
+      if (incomingMime && !allowedMimes.includes(incomingMime)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: `File MIME type (${incomingMime}) does not match .${rawExt}.`,
+        });
+      }
+
+      const contentError = validateFileBuffer(rawExt, fileBuf);
+      if (contentError) {
+        return sendJson(res, 400, { ok: false, error: contentError });
+      }
+
+      const resolvedMime =
+        rawExt === 'json' && (!incomingMime || incomingMime === 'application/octet-stream')
+          ? 'application/json'
+          : incomingMime || 'application/octet-stream';
+
+      const safeExt = rawExt === 'jpeg' ? 'jpg' : rawExt;
+      const fileId = `file_${crypto.randomUUID().replace(/-/g, '')}`;
+      const storedName = `${fileId}.${safeExt}`;
+      const targetPath = `${BLOB_FILES_PREFIX}${storedName}`;
+
+      const uploadedBlob = await putBlobSmart(targetPath, fileBuf, resolvedMime, false);
+
+      const meta = await readFilesMeta();
+      meta[fileId] = {
+        fileId,
+        fileName: displayName,
+        safeExt,
+        mimeType: resolvedMime,
+        fileSize: fileBuf.length,
+        storedName,
+        blobPathname: uploadedBlob.pathname,
+        blobUrl: uploadedBlob.url,
+        blobAccess: uploadedBlob.access,
+        uploadedBy: authResult.user.uid,
+        createdAt: new Date().toISOString(),
+      };
+      await writeFilesMeta(meta);
+
+      return sendJson(res, 200, {
+        ok: true,
+        file: {
+          fileId,
+          fileName: displayName,
+          fileSize: fileBuf.length,
+          mimeType: resolvedMime,
+        },
+      });
+    }
+
+    // 5. Admin Delete File: DELETE /api/admin/files/:fileId
+    const delFileMatch = pathname.match(/^\/api\/admin\/files\/([^/]+)$/);
+    if (delFileMatch && method === 'DELETE') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const fileId = decodeURIComponent(delFileMatch[1]).trim();
+      if (!/^file_[a-f0-9]{16,64}$/.test(fileId)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid file ID' });
+      }
+      const meta = await readFilesMeta();
+      const record = meta[fileId];
+      if (!record) return sendJson(res, 200, { ok: true });
+
+      if (hasVercelBlobConfig() && (record.blobUrl || record.blobPathname)) {
+        try {
+          await blobDel(record.blobUrl || record.blobPathname!);
+        } catch {
+          // Ignore missing blob
+        }
+      }
+      delete meta[fileId];
+      await writeFilesMeta(meta);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // 6. Admin Test Download URL: POST /api/admin/test-download-url
+    if (pathname === '/api/admin/test-download-url' && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 503, { ok: false, error: getVercelBlobMissingMessage() });
+      }
+      const body = await readJsonBody(req, 10240);
+      const fileId = String(body?.fileId || '').trim();
+      if (!/^file_[a-f0-9]{16,64}$/.test(fileId)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid file ID' });
+      }
+      const meta = await readFilesMeta();
+      if (!meta[fileId]) {
+        return sendJson(res, 404, { ok: false, error: 'Private file not found' });
+      }
+      const signed = createSignedDownloadUrl(fileId, 10);
+      return sendJson(res, 200, { ok: true, ...signed });
+    }
+
+    // 7. Admin Submissions List: GET /api/admin/submissions
+    if (pathname === '/api/admin/submissions' && method === 'GET') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const store = await readLeadsStore();
+      const unseenCount = store.submissions.filter((s) => !s.seen).length;
+      const resourceId = urlObj.searchParams.get('resourceId') || undefined;
+      const search = urlObj.searchParams.get('search') || undefined;
+      let items = [...store.submissions];
+      if (resourceId && resourceId !== 'all') {
+        items = items.filter((s) => s.resourceId === resourceId);
+      }
+      if (search && search.trim()) {
+        const q = search.trim().toLowerCase();
+        items = items.filter(
+          (s) =>
+            s.email.toLowerCase().includes(q) ||
+            s.name.toLowerCase().includes(q) ||
+            s.company.toLowerCase().includes(q) ||
+            s.resourceTitle.toLowerCase().includes(q) ||
+            s.utmSource.toLowerCase().includes(q)
+        );
+      }
+      items.sort(
+        (a, b) =>
+          Date.parse(b.lastRequestedAt || b.createdAt) -
+          Date.parse(a.lastRequestedAt || a.createdAt)
+      );
+      return sendJson(res, 200, { ok: true, submissions: items, unseenCount });
+    }
+
+    // 8. Admin Mark Submissions Seen: POST /api/admin/submissions/mark-seen
+    if (pathname === '/api/admin/submissions/mark-seen' && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const body = await readJsonBody(req, 51200);
+      const ids = Array.isArray(body?.ids) ? body.ids.map(String) : undefined;
+      const store = await readLeadsStore();
+      const idSet = ids && ids.length > 0 ? new Set(ids) : null;
+      let changed = false;
+      store.submissions = store.submissions.map((s) => {
+        if (!s.seen && (!idSet || idSet.has(s.id))) {
+          changed = true;
+          return { ...s, seen: true };
+        }
+        return s;
+      });
+      if (changed) await writeLeadsStore(store);
+      return sendJson(res, 200, {
+        ok: true,
+        unseenCount: store.submissions.filter((s) => !s.seen).length,
+      });
+    }
+
+    // 9. Admin Delete Submission: DELETE /api/admin/submissions/:id
+    const delSubMatch = pathname.match(/^\/api\/admin\/submissions\/([^/]+)$/);
+    if (delSubMatch && method === 'DELETE') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const id = decodeURIComponent(delSubMatch[1]).trim();
+      if (!/^sub_[a-f0-9]{16,64}$/.test(id)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid submission ID' });
+      }
+      const store = await readLeadsStore();
+      const next = store.submissions.filter((s) => s.id !== id);
+      if (next.length === store.submissions.length) {
+        return sendJson(res, 404, { ok: false, error: 'Lead not found' });
+      }
+      store.submissions = next;
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // 10. Admin Analytics: GET /api/admin/analytics
+    if (pathname === '/api/admin/analytics' && method === 'GET') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const store = await readLeadsStore();
+      const resourceMap = new Map<string, any>();
+      const globalVisitorKeys = new Set<string>();
+      const globalSourceMap = new Map<string, number>();
+
+      const ensureEntry = (resourceId: string, resourceSlug: string, resourceTitle?: string) => {
+        let entry = resourceMap.get(resourceId);
+        if (!entry) {
+          entry = {
+            resourceId,
+            resourceSlug,
+            resourceTitle: resourceTitle || resourceSlug,
+            views: 0,
+            visitorIds: new Set<string>(),
+            downloads: 0,
+            submissions: 0,
+            sourceCounts: new Map<string, number>(),
+          };
+          resourceMap.set(resourceId, entry);
+        } else if (resourceTitle && entry.resourceTitle === entry.resourceSlug) {
+          entry.resourceTitle = resourceTitle;
+        }
+        return entry;
+      };
+
+      for (const ev of store.events) {
+        const entry = ensureEntry(ev.resourceId, ev.resourceSlug);
+        if (ev.eventType === 'view') {
+          entry.views += 1;
+          if (ev.visitorId) {
+            entry.visitorIds.add(ev.visitorId);
+            globalVisitorKeys.add(`${ev.resourceId}::${ev.visitorId}`);
+          }
+        } else if (ev.eventType === 'download') {
+          entry.downloads += 1;
+        }
+      }
+
+      for (const sub of store.submissions) {
+        const entry = ensureEntry(sub.resourceId, sub.resourceSlug, sub.resourceTitle);
+        entry.submissions += 1;
+        const src = sub.utmSource || 'direct / unknown';
+        entry.sourceCounts.set(src, (entry.sourceCounts.get(src) || 0) + 1);
+        globalSourceMap.set(src, (globalSourceMap.get(src) || 0) + 1);
+      }
+
+      let totalViews = 0;
+      let totalDownloads = 0;
+      const totalSubmissions = store.submissions.length;
+      const byResource: any[] = [];
+      for (const entry of resourceMap.values()) {
+        totalViews += entry.views;
+        totalDownloads += entry.downloads;
+        const uniqueCount = entry.visitorIds.size;
+        byResource.push({
+          resourceId: entry.resourceId,
+          resourceSlug: entry.resourceSlug,
+          resourceTitle: entry.resourceTitle,
+          views: entry.views,
+          uniqueVisitors: uniqueCount,
+          downloads: entry.downloads,
+          submissions: entry.submissions,
+          conversionRate: uniqueCount > 0 ? Math.round((entry.submissions / uniqueCount) * 1000) / 10 : 0,
+          utmSources: Array.from(entry.sourceCounts.entries() as Iterable<[string, number]>)
+            .map(([source, count]) => ({ source, count }))
+            .sort((a, b) => b.count - a.count),
+        });
+      }
+      byResource.sort((a, b) => b.submissions - a.submissions || b.uniqueVisitors - a.uniqueVisitors);
+      const globalUnique = globalVisitorKeys.size;
+      const bySource = Array.from(globalSourceMap.entries())
+        .map(([source, submissions]) => ({ source, submissions }))
+        .sort((a, b) => b.submissions - a.submissions);
+
+      return sendJson(res, 200, {
+        ok: true,
+        totals: {
+          views: totalViews,
+          uniqueVisitors: globalUnique,
+          downloads: totalDownloads,
+          submissions: totalSubmissions,
+          conversionRate: globalUnique > 0 ? Math.round((totalSubmissions / globalUnique) * 1000) / 10 : 0,
+        },
+        byResource,
+        bySource,
+      });
+    }
+
+    // 11. Admin CSV Export: GET /api/admin/export-csv
+    if (pathname === '/api/admin/export-csv' && method === 'GET') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const store = await readLeadsStore();
+      const resourceId = urlObj.searchParams.get('resourceId') || undefined;
+      let items = [...store.submissions];
+      if (resourceId && resourceId !== 'all') {
+        items = items.filter((s) => s.resourceId === resourceId);
+      }
+      items.sort(
+        (a, b) =>
+          Date.parse(b.lastRequestedAt || b.createdAt) -
+          Date.parse(a.lastRequestedAt || a.createdAt)
+      );
+      const csv = buildSubmissionsCsv(items);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="appsian-leads-${new Date().toISOString().slice(0, 10)}.csv"`
+      );
+      return res.end(csv);
+    }
+
+    // 12. Signed File Download: GET /api/download
+    if (pathname === '/api/download' && method === 'GET') {
+      const fileId = (urlObj.searchParams.get('fileId') || '').trim();
+      const scope = (urlObj.searchParams.get('scope') || '').trim().toLowerCase();
+      const expStr = (urlObj.searchParams.get('exp') || '').trim();
+      const sig = (urlObj.searchParams.get('sig') || '').trim();
+
+      if (
+        !/^[a-zA-Z0-9_-]{8,100}$/.test(fileId) ||
+        !(scope === 'admin-test' || /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(scope)) ||
+        !/^\d{10,16}$/.test(expStr) ||
+        !/^[a-f0-9]{64}$/.test(sig)
+      ) {
+        return sendText(res, 400, 'Invalid download link.');
+      }
+
+      const expMs = Number(expStr);
+      if (!Number.isFinite(expMs) || Date.now() > expMs) {
+        return sendText(res, 410, 'This download link has expired. Please request a fresh link.');
+      }
+
+      const expectedSig = signDownloadPayload(fileId, expMs, scope);
+      const sigBuf = Buffer.from(sig, 'hex');
+      const expBuf = Buffer.from(expectedSig, 'hex');
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        return sendText(res, 403, 'Invalid download signature.');
+      }
+
+      if (scope !== 'admin-test') {
+        const resource = await lookupPublishedResourceBySlug(scope);
+        if (!resource || isResourceExpired(resource.expiresAt)) {
+          return sendText(res, 410, 'This resource is no longer available for download.');
+        }
+        const belongs =
+          resource.storageFileId === fileId ||
+          (Array.isArray(resource.files) && resource.files.some((f) => f?.fileId === fileId));
+        if (!belongs) {
+          return sendText(res, 403, 'This file is not associated with the requested resource.');
+        }
+      }
+
+      if (!hasVercelBlobConfig()) {
+        return sendText(res, 503, 'File storage is not configured.');
+      }
+
+      const meta = await readFilesMeta();
+      const record = meta[fileId];
+      if (!record) return sendText(res, 404, 'File not found.');
+
+      let fileBuf: Buffer | null = null;
+      if (record.blobAccess === 'public' && record.blobUrl) {
+        const upstream = await fetch(record.blobUrl);
+        if (upstream.ok) fileBuf = Buffer.from(await upstream.arrayBuffer());
+      } else {
+        const target = record.blobPathname || `${BLOB_FILES_PREFIX}${record.storedName}`;
+        const blobRes = await blobGet(target, { access: 'private' });
+        if (blobRes?.stream) fileBuf = await readStreamToBuffer(blobRes.stream);
+      }
+
+      if (!fileBuf) return sendText(res, 404, 'File is no longer available.');
+
+      res.statusCode = 200;
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', record.mimeType || 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${record.fileName.replace(/"/g, '')}"`
+      );
+      return res.end(fileBuf);
+    }
+
+    // 13. LinkedIn / Crawler OG Meta SSR: GET /resources/:slug
+    const pageMatch = pathname.match(/^\/resources\/([^/]+)$/);
+    if (pageMatch && method === 'GET') {
+      const slug = decodeURIComponent(pageMatch[1]).trim().toLowerCase();
+      const redirectTarget = await lookupSlugRedirect(slug);
+      if (redirectTarget && redirectTarget !== slug) {
+        urlObj.searchParams.delete('__route');
+        const qs = urlObj.searchParams.toString();
+        res.statusCode = 301;
+        res.setHeader('Location', `/resources/${encodeURIComponent(redirectTarget)}${qs ? `?${qs}` : ''}`);
+        return res.end();
+      }
+
+      const html = await resolveHtmlTemplate(req);
+      if (!html) return sendText(res, 404, 'Template not found.');
+
+      const origin = getRequestOrigin(req);
+      const resource = await lookupPublishedResourceBySlug(slug);
+      if (!resource) {
+        return sendText(
+          res,
+          404,
+          injectMetaTagsIntoHtml(html, {
+            title: 'Resource Not Found | Appsian',
+            description: 'This resource page is not available.',
+            ogTitle: 'Resource Not Found | Appsian',
+            ogDescription: 'This resource page is not available.',
+            ogImage: '',
+            ogUrl: `${origin}/resources/${encodeURIComponent(slug)}`,
+            noindex: true,
+          }),
+          'text/html; charset=utf-8'
+        );
+      }
+
+      if (isResourceExpired(resource.expiresAt)) {
+        return sendText(
+          res,
+          410,
+          injectMetaTagsIntoHtml(html, {
+            title: `${resource.title} (Unavailable) | Appsian`,
+            description: 'This resource is no longer available.',
+            ogTitle: resource.ogTitle || resource.title,
+            ogDescription: 'This resource is no longer available.',
+            ogImage: '',
+            ogUrl: `${origin}/resources/${resource.slug}`,
+            noindex: true,
+          }),
+          'text/html; charset=utf-8'
+        );
+      }
+
+      const resolvedOgTitle = resource.ogTitle.trim() || resource.title;
+      const resolvedOgDesc =
+        resource.ogDescription.trim() ||
+        resource.shortDescription.trim() ||
+        'Practical resource for UK trades and service businesses.';
+      const rawImage = resource.ogImage.trim() || resource.thumbnailUrl.trim();
+      const safeRawImg = sanitizeSafeNavUrl(rawImage);
+      const absoluteOgImage = safeRawImg
+        ? safeRawImg.startsWith('/')
+          ? `${origin}${safeRawImg}`
+          : safeRawImg
+        : '';
+
+      return sendText(
+        res,
+        200,
+        injectMetaTagsIntoHtml(html, {
+          title: `${resource.title} | Appsian`,
+          description: resource.shortDescription.trim() || resolvedOgDesc,
+          ogTitle: resolvedOgTitle,
+          ogDescription: resolvedOgDesc,
+          ogImage: absoluteOgImage,
+          ogUrl: `${origin}/resources/${resource.slug}`,
+          noindex: resource.noindex,
+        }),
+        'text/html; charset=utf-8'
+      );
+    }
+
+    return sendJson(res, 404, { ok: false, error: 'Endpoint not found.' });
+  } catch (err: any) {
+    console.error('[vercel-handler] Unhandled error:', err);
+    return sendJson(res, 500, {
+      ok: false,
+      error: err?.message || 'Server error while handling request.',
+    });
+  }
 }
