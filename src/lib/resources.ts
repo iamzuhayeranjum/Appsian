@@ -275,7 +275,7 @@ function buildNormalizedResourceFields(input: ResourceInput) {
     shortDescription: input.shortDescription.trim().slice(0, 500),
     body: input.body.trim().slice(0, 20000),
     category: input.category.trim().slice(0, 80),
-    thumbnailUrl: input.thumbnailUrl.trim().slice(0, 1000),
+    thumbnailUrl: input.thumbnailUrl.trim().slice(0, 4096),
     status: input.status,
     deliveryType: input.deliveryType,
     storageFileId: input.storageFileId.trim().slice(0, 128),
@@ -285,10 +285,10 @@ function buildNormalizedResourceFields(input: ResourceInput) {
       : 0,
     storageMimeType: input.storageMimeType.trim().slice(0, 120),
     files: sanitizeFileItems(input.files),
-    externalUrl: input.externalUrl.trim().slice(0, 1000),
+    externalUrl: input.externalUrl.trim().slice(0, 4096),
     ogTitle: input.ogTitle.trim().slice(0, 160),
     ogDescription: input.ogDescription.trim().slice(0, 500),
-    ogImage: input.ogImage.trim().slice(0, 1000),
+    ogImage: input.ogImage.trim().slice(0, 4096),
     noindex: Boolean(input.noindex),
     ctaButtonText: (input.ctaButtonText.trim() || 'Get Free Resource').slice(0, 80),
     successTitle: input.successTitle.trim().slice(0, 160),
@@ -300,9 +300,42 @@ function buildNormalizedResourceFields(input: ResourceInput) {
     dataRetentionNote: input.dataRetentionNote.trim().slice(0, 500),
     notifyOnSubmission: Boolean(input.notifyOnSubmission),
     secondaryCtaLabel: input.secondaryCtaLabel.trim().slice(0, 120),
-    secondaryCtaUrl: input.secondaryCtaUrl.trim().slice(0, 1000),
+    secondaryCtaUrl: input.secondaryCtaUrl.trim().slice(0, 4096),
     expiresAt: input.expiresAt.trim().slice(0, 40),
-    redirectUrl: input.redirectUrl.trim().slice(0, 1000),
+    redirectUrl: input.redirectUrl.trim().slice(0, 4096),
+  };
+}
+
+function assertValidResourceFields(fields: ReturnType<typeof buildNormalizedResourceFields>): void {
+  if (!fields.title || fields.title.length > 160) {
+    throw new Error('Title must be between 1 and 160 characters.');
+  }
+  const slugErr = validateSlug(fields.slug);
+  if (slugErr) {
+    throw new Error(slugErr);
+  }
+  if (fields.files.length > 10) {
+    throw new Error('A maximum of 10 private files can be attached.');
+  }
+  for (const f of fields.files) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(f.fileId)) {
+      throw new Error(`Attached file "${f.fileName || 'file'}" has an invalid storage ID.`);
+    }
+  }
+}
+
+function summarizePayloadShape(payload: Record<string, any>) {
+  const stringLengths: Record<string, number> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (typeof v === 'string') stringLengths[k] = v.length;
+  }
+  return {
+    keysCount: Object.keys(payload).length,
+    status: payload.status,
+    deliveryType: payload.deliveryType,
+    filesCount: Array.isArray(payload.files) ? payload.files.length : -1,
+    storageFileSizeType: typeof payload.storageFileSize,
+    stringLengths,
   };
 }
 
@@ -311,9 +344,11 @@ function buildWritableResourcePayload(
   ownerUid: string,
   input: ResourceInput
 ) {
+  const normalized = buildNormalizedResourceFields(input);
+  assertValidResourceFields(normalized);
   return {
     id,
-    ...buildNormalizedResourceFields(input),
+    ...normalized,
     ownerUid,
   };
 }
@@ -336,6 +371,7 @@ export async function createResource(input: ResourceInput): Promise<Resource> {
     const snap = await getDoc(doc(db, 'resources', id));
     return normalizeResourceDoc(id, snap.data() || payload);
   } catch (error) {
+    console.error('Create resource payload shape:', summarizePayloadShape(payload));
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -349,6 +385,7 @@ export async function updateResource(
 
   const path = `resources/${existing.id}`;
   const normalized = buildNormalizedResourceFields(input);
+  assertValidResourceFields(normalized);
   const cleanNewSlug = normalized.slug;
   const oldSlug = existing.slug.trim();
   const wasEverPublished =

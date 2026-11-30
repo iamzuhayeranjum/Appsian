@@ -93,7 +93,7 @@
         },
         "thumbnailUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 4096
         },
         "status": {
           "type": "string",
@@ -124,7 +124,7 @@
         },
         "externalUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 4096
         },
         "ogTitle": {
           "type": "string",
@@ -136,7 +136,7 @@
         },
         "ogImage": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 4096
         },
         "noindex": {
           "type": "boolean"
@@ -179,7 +179,7 @@
         },
         "secondaryCtaUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 4096
         },
         "expiresAt": {
           "type": "string",
@@ -187,7 +187,7 @@
         },
         "redirectUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 4096
         },
         "ownerUid": {
           "type": "string",

@@ -383,21 +383,21 @@ export const AdminPage: React.FC = () => {
       return;
     }
 
-    if (!isValidHttpOrRelativeUrl(nextInput.thumbnailUrl) || nextInput.thumbnailUrl.trim().length > 1000) {
-      setFormError('Thumbnail URL must be a valid http(s) URL or relative path (max 1000 characters).');
+    if (!isValidHttpOrRelativeUrl(nextInput.thumbnailUrl) || nextInput.thumbnailUrl.trim().length > 4096) {
+      setFormError('Thumbnail URL must be a valid http(s) URL or relative path (max 4096 characters).');
       return;
     }
-    if (!isValidHttpOrRelativeUrl(nextInput.ogImage) || nextInput.ogImage.trim().length > 1000) {
-      setFormError('Social preview image URL must be a valid http(s) URL or relative path (max 1000 characters).');
+    if (!isValidHttpOrRelativeUrl(nextInput.ogImage) || nextInput.ogImage.trim().length > 4096) {
+      setFormError('Social preview image URL must be a valid http(s) URL or relative path (max 4096 characters).');
       return;
     }
     if (nextInput.deliveryType === 'external') {
       if (
         !nextInput.externalUrl.trim() ||
         !isValidHttpOrRelativeUrl(nextInput.externalUrl, false) ||
-        nextInput.externalUrl.trim().length > 1000
+        nextInput.externalUrl.trim().length > 4096
       ) {
-        setFormError('Please enter a valid http(s) external download URL (max 1000 characters).');
+        setFormError('Please enter a valid http(s) external download URL (max 4096 characters).');
         return;
       }
     }
@@ -409,16 +409,16 @@ export const AdminPage: React.FC = () => {
     }
     if (
       nextInput.secondaryCtaUrl &&
-      (!isValidHttpOrRelativeUrl(nextInput.secondaryCtaUrl) || nextInput.secondaryCtaUrl.trim().length > 1000)
+      (!isValidHttpOrRelativeUrl(nextInput.secondaryCtaUrl) || nextInput.secondaryCtaUrl.trim().length > 4096)
     ) {
-      setFormError('Secondary CTA URL must be a valid http(s) URL or relative path (max 1000 characters).');
+      setFormError('Secondary CTA URL must be a valid http(s) URL or relative path (max 4096 characters).');
       return;
     }
     if (
       nextInput.redirectUrl &&
-      (!isValidHttpOrRelativeUrl(nextInput.redirectUrl) || nextInput.redirectUrl.trim().length > 1000)
+      (!isValidHttpOrRelativeUrl(nextInput.redirectUrl) || nextInput.redirectUrl.trim().length > 4096)
     ) {
-      setFormError('Post-submit redirect URL must be a valid http(s) URL or relative path (max 1000 characters).');
+      setFormError('Post-submit redirect URL must be a valid http(s) URL or relative path (max 4096 characters).');
       return;
     }
 
@@ -1472,7 +1472,7 @@ export const AdminPage: React.FC = () => {
                       value={form.thumbnailUrl}
                       onChange={(e) => setForm({ ...form, thumbnailUrl: e.target.value })}
                       placeholder="https://... or /assets/cover.png"
-                      maxLength={1000}
+                      maxLength={4096}
                       className="w-full h-[42px] px-3.5 rounded-[11px] border border-black/10 text-[14px] text-[#111827] focus:outline-none focus:border-[#3555F0]"
                     />
                   </div>
@@ -1614,7 +1614,7 @@ export const AdminPage: React.FC = () => {
                           value={form.externalUrl}
                           onChange={(e) => setForm({ ...form, externalUrl: e.target.value })}
                           placeholder="https://drive.google.com/... or https://notion.so/..."
-                          maxLength={1000}
+                          maxLength={4096}
                           className="w-full h-[42px] px-3.5 rounded-[11px] border border-black/10 text-[14px] text-[#111827] focus:outline-none focus:border-[#3555F0]"
                         />
                       </div>
@@ -1678,7 +1678,7 @@ export const AdminPage: React.FC = () => {
                       value={form.ogImage}
                       onChange={(e) => setForm({ ...form, ogImage: e.target.value })}
                       placeholder={form.thumbnailUrl || 'Defaults to thumbnail URL when left empty'}
-                      maxLength={1000}
+                      maxLength={4096}
                       className="w-full h-[42px] px-3.5 rounded-[11px] border border-black/10 text-[14px] text-[#111827] focus:outline-none focus:border-[#3555F0]"
                     />
                     <p className="mt-1.5 text-[12px] text-[#6B7280]">
@@ -1904,7 +1904,7 @@ export const AdminPage: React.FC = () => {
                         setForm({ ...form, secondaryCtaUrl: e.target.value })
                       }
                       placeholder="/book or https://..."
-                      maxLength={1000}
+                      maxLength={4096}
                       className="w-full h-[38px] px-3 rounded-[10px] border border-black/10 text-[13px]"
                     />
                   </div>
@@ -1933,7 +1933,7 @@ export const AdminPage: React.FC = () => {
                         value={form.redirectUrl}
                         onChange={(e) => setForm({ ...form, redirectUrl: e.target.value })}
                         placeholder="https://... or /book"
-                        maxLength={1000}
+                        maxLength={4096}
                         className="w-full h-[38px] px-3 rounded-[10px] border border-black/10 text-[13px]"
                       />
                     </div>

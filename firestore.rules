@@ -15,7 +15,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isSignedIn() {
@@ -43,7 +43,7 @@ service cloud.firestore {
       return slug is string &&
         slug.size() >= 3 &&
         slug.size() <= 60 &&
-        slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$') &&
+        slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$') &&
         !(slug in ['admin', 'api', 'login', 'new', 'book', 'privacy', 'resources', 'terms']);
     }
 
@@ -115,15 +115,15 @@ service cloud.firestore {
         isOptionalString(data, 'shortDescription', 500) &&
         isOptionalString(data, 'body', 20000) &&
         isOptionalString(data, 'category', 80) &&
-        isOptionalString(data, 'thumbnailUrl', 1000) &&
+        isOptionalString(data, 'thumbnailUrl', 4096) &&
         isOptionalString(data, 'storageFileId', 128) &&
         isOptionalString(data, 'storageFileName', 255) &&
         isOptionalInt(data, 'storageFileSize') &&
         isOptionalString(data, 'storageMimeType', 120) &&
-        isOptionalString(data, 'externalUrl', 1000) &&
+        isOptionalString(data, 'externalUrl', 4096) &&
         isOptionalString(data, 'ogTitle', 160) &&
         isOptionalString(data, 'ogDescription', 500) &&
-        isOptionalString(data, 'ogImage', 1000) &&
+        isOptionalString(data, 'ogImage', 4096) &&
         isOptionalString(data, 'ctaButtonText', 80) &&
         isOptionalString(data, 'successTitle', 160) &&
         isOptionalString(data, 'successMessage', 600) &&
@@ -133,9 +133,9 @@ service cloud.firestore {
         isOptionalBool(data, 'requirePhone') &&
         isOptionalString(data, 'dataRetentionNote', 500) &&
         isOptionalString(data, 'secondaryCtaLabel', 120) &&
-        isOptionalString(data, 'secondaryCtaUrl', 1000) &&
+        isOptionalString(data, 'secondaryCtaUrl', 4096) &&
         isOptionalString(data, 'expiresAt', 40) &&
-        isOptionalString(data, 'redirectUrl', 1000) &&
+        isOptionalString(data, 'redirectUrl', 4096) &&
         isValidFilesArray(data);
     }
 
@@ -164,7 +164,7 @@ service cloud.firestore {
 
     // Gated resources catalog
     match /resources/{resourceId} {
-      allow get: if isValidId(resourceId) && (existing().status == 'published' || isAdmin());
+      allow get: if isValidId(resourceId) && (resource == null ? isAdmin() : (existing().status == 'published' || isAdmin()));
       allow list: if resource.data.status == 'published' || isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
 
       allow create: if isValidId(resourceId) &&
