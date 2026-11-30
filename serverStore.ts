@@ -1,0 +1,624 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+
+const DATA_DIR = path.resolve(process.cwd(), '.private_data');
+const STORE_PATH = path.resolve(DATA_DIR, 'leads_store.json');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+export interface SubmissionRecord {
+  id: string;
+  resourceId: string;
+  resourceSlug: string;
+  resourceTitle: string;
+  email: string;
+  name: string;
+  company: string;
+  phone: string;
+  agreedPrivacy: boolean;
+  consentMarketing: boolean;
+  consentTimestamp: string;
+  policyVersion: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+  repeatCount: number;
+  seen: boolean;
+  createdAt: string;
+  lastRequestedAt: string;
+}
+
+export interface ResourceEventRecord {
+  id: string;
+  resourceId: string;
+  resourceSlug: string;
+  eventType: 'view' | 'download';
+  visitorId: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+  createdAt: string;
+}
+
+interface LeadsStoreData {
+  submissions: SubmissionRecord[];
+  events: ResourceEventRecord[];
+}
+
+function readStore(): LeadsStoreData {
+  try {
+    if (!fs.existsSync(STORE_PATH)) {
+      return { submissions: [], events: [] };
+    }
+    const raw = fs.readFileSync(STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      submissions: Array.isArray(parsed?.submissions) ? parsed.submissions : [],
+      events: Array.isArray(parsed?.events) ? parsed.events : [],
+    };
+  } catch {
+    return { submissions: [], events: [] };
+  }
+}
+
+function writeStore(data: LeadsStoreData): void {
+  const tmpPath = `${STORE_PATH}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, STORE_PATH);
+}
+
+// Per IP + per resource rate limiter (in-memory sliding window)
+const submitRateMap = new Map<string, { count: number; resetAt: number }>();
+
+export function checkResourceSubmitRateLimit(
+  ip: string,
+  slug: string,
+  maxRequests = 8,
+  windowMinutes = 15
+): boolean {
+  const key = `${ip}::${slug}`;
+  const now = Date.now();
+  const windowMs = windowMinutes * 60 * 1000;
+  const entry = submitRateMap.get(key);
+  if (!entry || now > entry.resetAt) {
+    submitRateMap.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+// Bot / automated crawler UA filter for accurate human visitor tracking
+const BOT_UA_REGEX =
+  /bot|crawler|spider|slurp|linkedinbot|facebookexternalhit|facebot|twitterbot|slackbot|whatsapp|telegrambot|discordbot|pinterest|curl|wget|python-requests|python-urllib|axios|node-fetch|undici|go-http-client|headlesschrome|phantomjs|lighthouse|pagespeed|pingdom|uptimerobot/i;
+
+export function isBotUserAgent(ua: string | undefined): boolean {
+  if (!ua || !ua.trim()) return true;
+  return BOT_UA_REGEX.test(ua);
+}
+
+export function cleanUtmField(val: unknown, maxLen = 120): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+export function recordAnonymousView(params: {
+  resourceId: string;
+  resourceSlug: string;
+  visitorId: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+}): { recorded: boolean } {
+  const store = readStore();
+  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+
+  const alreadyViewedRecently = store.events.some(
+    (ev) =>
+      ev.eventType === 'view' &&
+      ev.resourceId === params.resourceId &&
+      ev.visitorId === params.visitorId &&
+      Date.parse(ev.createdAt) >= cutoffMs
+  );
+
+  if (alreadyViewedRecently) {
+    return { recorded: false };
+  }
+
+  store.events.push({
+    id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
+    resourceId: params.resourceId,
+    resourceSlug: params.resourceSlug,
+    eventType: 'view',
+    visitorId: params.visitorId,
+    utmSource: params.utmSource,
+    utmMedium: params.utmMedium,
+    utmCampaign: params.utmCampaign,
+    utmContent: params.utmContent,
+    referrer: params.referrer,
+    createdAt: new Date().toISOString(),
+  });
+
+  // Retain up to 50,000 events safely
+  if (store.events.length > 50000) {
+    store.events = store.events.slice(-50000);
+  }
+
+  writeStore(store);
+  return { recorded: true };
+}
+
+export function upsertSubmissionAndLogDownloads(params: {
+  resourceId: string;
+  resourceSlug: string;
+  resourceTitle: string;
+  email: string;
+  name: string;
+  company: string;
+  phone: string;
+  agreedPrivacy: boolean;
+  consentMarketing: boolean;
+  policyVersion: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+  downloadsIssuedCount: number;
+}): { submission: SubmissionRecord; isRepeatRequest: boolean } {
+  const store = readStore();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+
+  const existingIndex = store.submissions.findIndex(
+    (s) => s.resourceId === params.resourceId && s.email === normalizedEmail
+  );
+
+  let savedSubmission: SubmissionRecord;
+  let isRepeatRequest = false;
+
+  if (existingIndex >= 0) {
+    isRepeatRequest = true;
+    const prev = store.submissions[existingIndex];
+    savedSubmission = {
+      ...prev,
+      resourceSlug: params.resourceSlug,
+      resourceTitle: params.resourceTitle,
+      name: params.name || prev.name,
+      company: params.company || prev.company,
+      phone: params.phone || prev.phone,
+      agreedPrivacy: true,
+      consentMarketing: prev.consentMarketing || params.consentMarketing,
+      consentTimestamp: nowIso,
+      policyVersion: params.policyVersion,
+      utmSource: prev.utmSource || params.utmSource,
+      utmMedium: prev.utmMedium || params.utmMedium,
+      utmCampaign: prev.utmCampaign || params.utmCampaign,
+      utmContent: prev.utmContent || params.utmContent,
+      referrer: prev.referrer || params.referrer,
+      repeatCount: (prev.repeatCount || 1) + 1,
+      seen: false,
+      lastRequestedAt: nowIso,
+    };
+    store.submissions[existingIndex] = savedSubmission;
+  } else {
+    savedSubmission = {
+      id: `sub_${crypto.randomUUID().replace(/-/g, '')}`,
+      resourceId: params.resourceId,
+      resourceSlug: params.resourceSlug,
+      resourceTitle: params.resourceTitle,
+      email: normalizedEmail,
+      name: params.name,
+      company: params.company,
+      phone: params.phone,
+      agreedPrivacy: params.agreedPrivacy,
+      consentMarketing: params.consentMarketing,
+      consentTimestamp: nowIso,
+      policyVersion: params.policyVersion,
+      utmSource: params.utmSource,
+      utmMedium: params.utmMedium,
+      utmCampaign: params.utmCampaign,
+      utmContent: params.utmContent,
+      referrer: params.referrer,
+      repeatCount: 1,
+      seen: false,
+      createdAt: nowIso,
+      lastRequestedAt: nowIso,
+    };
+    store.submissions.unshift(savedSubmission);
+  }
+
+  for (let i = 0; i < params.downloadsIssuedCount; i++) {
+    store.events.push({
+      id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
+      resourceId: params.resourceId,
+      resourceSlug: params.resourceSlug,
+      eventType: 'download',
+      visitorId: '',
+      utmSource: params.utmSource,
+      utmMedium: params.utmMedium,
+      utmCampaign: params.utmCampaign,
+      utmContent: params.utmContent,
+      referrer: params.referrer,
+      createdAt: nowIso,
+    });
+  }
+
+  if (store.events.length > 50000) {
+    store.events = store.events.slice(-50000);
+  }
+
+  writeStore(store);
+  return { submission: savedSubmission, isRepeatRequest };
+}
+
+export function listSubmissions(filter?: { resourceId?: string; search?: string }): {
+  submissions: SubmissionRecord[];
+  unseenCount: number;
+} {
+  const store = readStore();
+  const unseenCount = store.submissions.filter((s) => !s.seen).length;
+  let items = [...store.submissions];
+
+  if (filter?.resourceId && filter.resourceId !== 'all') {
+    items = items.filter((s) => s.resourceId === filter.resourceId);
+  }
+  if (filter?.search && filter.search.trim()) {
+    const q = filter.search.trim().toLowerCase();
+    items = items.filter(
+      (s) =>
+        s.email.toLowerCase().includes(q) ||
+        s.name.toLowerCase().includes(q) ||
+        s.company.toLowerCase().includes(q) ||
+        s.resourceTitle.toLowerCase().includes(q) ||
+        s.utmSource.toLowerCase().includes(q)
+    );
+  }
+
+  items.sort(
+    (a, b) => Date.parse(b.lastRequestedAt || b.createdAt) - Date.parse(a.lastRequestedAt || a.createdAt)
+  );
+
+  return { submissions: items, unseenCount };
+}
+
+export function markSubmissionsSeen(ids?: string[]): { unseenCount: number } {
+  const store = readStore();
+  const idSet = Array.isArray(ids) && ids.length > 0 ? new Set(ids) : null;
+  let changed = false;
+  store.submissions = store.submissions.map((s) => {
+    if (!s.seen && (!idSet || idSet.has(s.id))) {
+      changed = true;
+      return { ...s, seen: true };
+    }
+    return s;
+  });
+  if (changed) writeStore(store);
+  return { unseenCount: store.submissions.filter((s) => !s.seen).length };
+}
+
+export function deleteSubmissionById(id: string): boolean {
+  const store = readStore();
+  const next = store.submissions.filter((s) => s.id !== id);
+  if (next.length === store.submissions.length) return false;
+  store.submissions = next;
+  writeStore(store);
+  return true;
+}
+
+export interface ResourceAnalyticsSummary {
+  resourceId: string;
+  resourceSlug: string;
+  resourceTitle: string;
+  views: number;
+  uniqueVisitors: number;
+  downloads: number;
+  submissions: number;
+  conversionRate: number;
+  utmSources: { source: string; count: number }[];
+}
+
+export function getAnalyticsSummary(): {
+  totals: {
+    views: number;
+    uniqueVisitors: number;
+    downloads: number;
+    submissions: number;
+    conversionRate: number;
+  };
+  byResource: ResourceAnalyticsSummary[];
+  bySource: { source: string; submissions: number }[];
+} {
+  const store = readStore();
+  const resourceMap = new Map<
+    string,
+    {
+      resourceId: string;
+      resourceSlug: string;
+      resourceTitle: string;
+      views: number;
+      visitorIds: Set<string>;
+      downloads: number;
+      submissions: number;
+      sourceCounts: Map<string, number>;
+    }
+  >();
+
+  const ensureEntry = (resourceId: string, resourceSlug: string, resourceTitle?: string) => {
+    let entry = resourceMap.get(resourceId);
+    if (!entry) {
+      entry = {
+        resourceId,
+        resourceSlug,
+        resourceTitle: resourceTitle || resourceSlug,
+        views: 0,
+        visitorIds: new Set<string>(),
+        downloads: 0,
+        submissions: 0,
+        sourceCounts: new Map<string, number>(),
+      };
+      resourceMap.set(resourceId, entry);
+    } else if (resourceTitle && entry.resourceTitle === entry.resourceSlug) {
+      entry.resourceTitle = resourceTitle;
+    }
+    return entry;
+  };
+
+  const globalVisitorKeys = new Set<string>();
+  const globalSourceMap = new Map<string, number>();
+
+  for (const ev of store.events) {
+    const entry = ensureEntry(ev.resourceId, ev.resourceSlug);
+    if (ev.eventType === 'view') {
+      entry.views += 1;
+      if (ev.visitorId) {
+        entry.visitorIds.add(ev.visitorId);
+        globalVisitorKeys.add(`${ev.resourceId}::${ev.visitorId}`);
+      }
+    } else if (ev.eventType === 'download') {
+      entry.downloads += 1;
+    }
+  }
+
+  for (const sub of store.submissions) {
+    const entry = ensureEntry(sub.resourceId, sub.resourceSlug, sub.resourceTitle);
+    entry.submissions += 1;
+    const src = sub.utmSource || 'direct / unknown';
+    entry.sourceCounts.set(src, (entry.sourceCounts.get(src) || 0) + 1);
+    globalSourceMap.set(src, (globalSourceMap.get(src) || 0) + 1);
+  }
+
+  let totalViews = 0;
+  let totalDownloads = 0;
+  const totalSubmissions = store.submissions.length;
+
+  const byResource: ResourceAnalyticsSummary[] = [];
+  for (const entry of resourceMap.values()) {
+    totalViews += entry.views;
+    totalDownloads += entry.downloads;
+    const uniqueCount = entry.visitorIds.size;
+    const conversionRate =
+      uniqueCount > 0 ? Math.round((entry.submissions / uniqueCount) * 1000) / 10 : 0;
+
+    byResource.push({
+      resourceId: entry.resourceId,
+      resourceSlug: entry.resourceSlug,
+      resourceTitle: entry.resourceTitle,
+      views: entry.views,
+      uniqueVisitors: uniqueCount,
+      downloads: entry.downloads,
+      submissions: entry.submissions,
+      conversionRate,
+      utmSources: Array.from(entry.sourceCounts.entries())
+        .map(([source, count]) => ({ source, count }))
+        .sort((a, b) => b.count - a.count),
+    });
+  }
+
+  byResource.sort((a, b) => b.submissions - a.submissions || b.uniqueVisitors - a.uniqueVisitors);
+
+  const globalUnique = globalVisitorKeys.size;
+  const overallConversion =
+    globalUnique > 0 ? Math.round((totalSubmissions / globalUnique) * 1000) / 10 : 0;
+
+  const bySource = Array.from(globalSourceMap.entries())
+    .map(([source, submissions]) => ({ source, submissions }))
+    .sort((a, b) => b.submissions - a.submissions);
+
+  return {
+    totals: {
+      views: totalViews,
+      uniqueVisitors: globalUnique,
+      downloads: totalDownloads,
+      submissions: totalSubmissions,
+      conversionRate: overallConversion,
+    },
+    byResource,
+    bySource,
+  };
+}
+
+function escapeCsvCell(raw: string): string {
+  let str = String(raw ?? '');
+  // Prevent CSV formula injection in Excel/Google Sheets
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function buildSubmissionsCsv(submissions: SubmissionRecord[]): string {
+  const headers = [
+    'Lead ID',
+    'Resource Title',
+    'Resource Slug',
+    'Email',
+    'Name',
+    'Company',
+    'Phone',
+    'Repeat Requests',
+    'Agreed Privacy Policy',
+    'Marketing Consent',
+    'Policy Version',
+    'Consent Timestamp (UTC)',
+    'UTM Source',
+    'UTM Medium',
+    'UTM Campaign',
+    'UTM Content',
+    'Referrer',
+    'First Submitted At',
+    'Last Requested At',
+  ];
+
+  const rows = submissions.map((s) =>
+    [
+      s.id,
+      s.resourceTitle,
+      s.resourceSlug,
+      s.email,
+      s.name,
+      s.company,
+      s.phone,
+      String(s.repeatCount || 1),
+      s.agreedPrivacy ? 'yes' : 'no',
+      s.consentMarketing ? 'yes' : 'no',
+      s.policyVersion,
+      s.consentTimestamp,
+      s.utmSource,
+      s.utmMedium,
+      s.utmCampaign,
+      s.utmContent,
+      s.referrer,
+      s.createdAt,
+      s.lastRequestedAt,
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+
+  return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+}
+
+function escapeTelegramHtml(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export async function sendResourceLeadNotifications(params: {
+  submission: SubmissionRecord;
+  isRepeatRequest: boolean;
+}): Promise<void> {
+  const { submission, isRepeatRequest } = params;
+
+  // 1. Existing Telegram Bot notification (if configured)
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+
+  if (botToken && chatId) {
+    const lines = [
+      isRepeatRequest
+        ? '🔁 <b>Repeat Resource Request</b>'
+        : '📥 <b>New Resource Lead</b>',
+      `<b>Resource:</b> ${escapeTelegramHtml(submission.resourceTitle)} (/resources/${escapeTelegramHtml(submission.resourceSlug)})`,
+      `<b>Email:</b> ${escapeTelegramHtml(submission.email)}`,
+    ];
+    if (submission.name) lines.push(`<b>Name:</b> ${escapeTelegramHtml(submission.name)}`);
+    if (submission.company) lines.push(`<b>Company:</b> ${escapeTelegramHtml(submission.company)}`);
+    if (submission.phone) lines.push(`<b>Phone:</b> ${escapeTelegramHtml(submission.phone)}`);
+    lines.push(`<b>Marketing opt-in:</b> ${submission.consentMarketing ? 'Yes' : 'No'}`);
+    if (submission.utmSource) {
+      lines.push(
+        `<b>UTM:</b> ${escapeTelegramHtml(
+          [submission.utmSource, submission.utmMedium, submission.utmCampaign]
+            .filter(Boolean)
+            .join(' / ')
+        )}`
+      );
+    }
+    if (isRepeatRequest) {
+      lines.push(`<b>Total requests by this email:</b> ${submission.repeatCount}`);
+    }
+    lines.push(`<b>Time (UTC):</b> ${submission.lastRequestedAt}`);
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: lines.join('\n').slice(0, 3900),
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+    } catch (err) {
+      console.error('[notify] Telegram error:', err);
+    }
+  }
+
+  // 2. Optional Email via Resend (only if RESEND_API_KEY + recipient + sender are configured)
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const emailTo = (process.env.NOTIFICATION_EMAIL_TO || '').trim();
+  const emailFrom = (process.env.NOTIFICATION_EMAIL_FROM || '').trim();
+
+  if (resendKey && emailTo && emailFrom) {
+    const subject = `${isRepeatRequest ? '[Repeat] ' : ''}New lead: ${submission.resourceTitle}`;
+    const textBody = [
+      `${isRepeatRequest ? 'Repeat request' : 'New resource download'} on Appsian`,
+      ``,
+      `Resource: ${submission.resourceTitle} (/resources/${submission.resourceSlug})`,
+      `Email: ${submission.email}`,
+      submission.name ? `Name: ${submission.name}` : null,
+      submission.company ? `Company: ${submission.company}` : null,
+      submission.phone ? `Phone: ${submission.phone}` : null,
+      `Marketing opt-in: ${submission.consentMarketing ? 'Yes' : 'No'}`,
+      submission.utmSource ? `UTM Source: ${submission.utmSource}` : null,
+      submission.utmCampaign ? `UTM Campaign: ${submission.utmCampaign}` : null,
+      `Timestamp (UTC): ${submission.lastRequestedAt}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: emailFrom,
+          to: [emailTo],
+          subject,
+          text: textBody,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+    } catch (err) {
+      console.error('[notify] Resend error:', err);
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { ArrowUp } from 'lucide-react';
 import { content } from '../content';
+import { navigate } from '../lib/navigate';
 
 // Direct footer artwork containing the "Appsian" wordmark and blue glowing streaks
 const FOOTER_IMAGE = 'https://i.ibb.co.com/VpYWytwb/8d575d99-c8d3-44f1-8166-906c84c632a9.png';
@@ -81,8 +82,11 @@ export const Footer: React.FC = () => {
                 </a>
                 <span className="text-white/40">·</span>
                 <a
-                  href="#privacy"
-                  onClick={(e) => e.preventDefault()}
+                  href="/privacy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/privacy');
+                  }}
                   className="hover:underline hover:text-white transition-colors"
                 >
                   Privacy Policy
@@ -106,8 +110,11 @@ export const Footer: React.FC = () => {
               </div>
               <div className="text-right">
                 <a
-                  href="#privacy"
-                  onClick={(e) => e.preventDefault()}
+                  href="/privacy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/privacy');
+                  }}
                   className="hover:underline hover:text-white transition-colors"
                 >
                   Privacy Policy

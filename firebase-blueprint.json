@@ -1,0 +1,272 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator allowed to manage gated resources and redirects.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address",
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Administrator role"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "ResourceFileItem": {
+      "title": "ResourceFileItem",
+      "description": "Private uploaded file metadata attached to a resource.",
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "fileSize": {
+          "type": "integer"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": ["fileId", "fileName", "fileSize", "mimeType"]
+    },
+    "Resource": {
+      "title": "Resource",
+      "description": "A gated or informational marketing resource page served at /resources/[slug].",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "shortDescription": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published"]
+        },
+        "deliveryType": {
+          "type": "string",
+          "enum": ["file", "external", "none"]
+        },
+        "storageFileId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "storageFileName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "storageFileSize": {
+          "type": "integer"
+        },
+        "storageMimeType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "files": {
+          "type": "array",
+          "description": "Optional bounded list of up to 10 private files attached to this resource."
+        },
+        "externalUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "ogTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "ogDescription": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "ogImage": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "noindex": {
+          "type": "boolean"
+        },
+        "ctaButtonText": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "requireName": {
+          "type": "boolean"
+        },
+        "requireCompany": {
+          "type": "boolean"
+        },
+        "requirePhone": {
+          "type": "boolean"
+        },
+        "dataRetentionNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "notifyOnSubmission": {
+          "type": "boolean"
+        },
+        "secondaryCtaLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "secondaryCtaUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "redirectUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "title",
+        "status",
+        "deliveryType",
+        "noindex",
+        "notifyOnSubmission",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SlugRedirect": {
+      "title": "SlugRedirect",
+      "description": "Maps a previously published resource slug to its current slug.",
+      "type": "object",
+      "properties": {
+        "oldSlug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "targetSlug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "resourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "oldSlug",
+        "targetSlug",
+        "resourceId",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin records keyed by Firebase Auth UID."
+    },
+    "/resources/{resourceId}": {
+      "schema": { "$ref": "#/entities/Resource" },
+      "description": "Resources managed in the admin dashboard and served publicly when published."
+    },
+    "/slug_redirects/{oldSlug}": {
+      "schema": { "$ref": "#/entities/SlugRedirect" },
+      "description": "Old published slug redirects pointing to updated resource slugs."
+    }
+  }
+}

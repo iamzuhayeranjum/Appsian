@@ -29,6 +29,10 @@ import { Preloader, useAppReady, setGlobalAppReady, restorePageScroll } from './
 import { Analytics } from '@vercel/analytics/react';
 import { usePathname, navigate } from './lib/navigate';
 import { BookingPage } from './components/BookingPage';
+import { AdminPage } from './components/AdminPage';
+import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
+import { ResourcePublicPage } from './components/ResourcePublicPage';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 export default function App() {
   const pathname = usePathname();
@@ -47,7 +51,16 @@ export default function App() {
 
   // Initialize Lenis smooth scroll - control with app readiness
   useEffect(() => {
-    if (pathname === '/book') return;
+    if (
+      pathname === '/book' ||
+      pathname === '/admin' ||
+      pathname === '/login' ||
+      pathname === '/privacy' ||
+      pathname === '/resources' ||
+      pathname.startsWith('/resources/')
+    ) {
+      return;
+    }
 
     const isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (isReducedMotion) return;
@@ -101,6 +114,39 @@ export default function App() {
         <BookingPage />
         <Analytics />
       </>
+    );
+  }
+
+  // Admin resources workspace
+  if (pathname === '/admin' || pathname === '/login') {
+    return (
+      <ErrorBoundary>
+        <AdminPage />
+      </ErrorBoundary>
+    );
+  }
+
+  // UK GDPR Privacy Policy
+  if (pathname === '/privacy') {
+    return (
+      <>
+        <PrivacyPolicyPage />
+        <Analytics />
+      </>
+    );
+  }
+
+  // Dynamic public gated resource page (/resources/[slug])
+  if (pathname === '/resources' || pathname.startsWith('/resources/')) {
+    const slug =
+      pathname === '/resources'
+        ? ''
+        : pathname.slice('/resources/'.length).split('/')[0].toLowerCase();
+    return (
+      <ErrorBoundary>
+        <ResourcePublicPage slug={slug} />
+        <Analytics />
+      </ErrorBoundary>
     );
   }
 
