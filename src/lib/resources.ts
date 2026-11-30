@@ -257,35 +257,38 @@ export async function isSlugAvailable(
   }
 }
 
-function buildWritableResourcePayload(
-  id: string,
-  ownerUid: string,
-  input: ResourceInput
-) {
+function sanitizeFileItems(files: ResourceFileItem[] | undefined): ResourceFileItem[] {
+  return (files || []).slice(0, 10).map((f) => ({
+    fileId: String(f.fileId || '').trim().slice(0, 128),
+    fileName: String(f.fileName || '').trim().slice(0, 255),
+    fileSize: Number.isFinite(Number(f.fileSize))
+      ? Math.max(0, Math.round(Number(f.fileSize)))
+      : 0,
+    mimeType: String(f.mimeType || '').trim().slice(0, 120),
+  }));
+}
+
+function buildNormalizedResourceFields(input: ResourceInput) {
   return {
-    id,
-    slug: input.slug.trim(),
-    title: input.title.trim(),
-    shortDescription: input.shortDescription.trim(),
-    body: input.body.trim(),
-    category: input.category.trim(),
-    thumbnailUrl: input.thumbnailUrl.trim(),
+    slug: input.slug.trim().slice(0, 60),
+    title: input.title.trim().slice(0, 160),
+    shortDescription: input.shortDescription.trim().slice(0, 500),
+    body: input.body.trim().slice(0, 20000),
+    category: input.category.trim().slice(0, 80),
+    thumbnailUrl: input.thumbnailUrl.trim().slice(0, 1000),
     status: input.status,
     deliveryType: input.deliveryType,
-    storageFileId: input.storageFileId.trim(),
-    storageFileName: input.storageFileName.trim(),
-    storageFileSize: Math.max(0, Math.round(Number(input.storageFileSize) || 0)),
-    storageMimeType: input.storageMimeType.trim(),
-    files: (input.files || []).slice(0, 10).map((f) => ({
-      fileId: f.fileId,
-      fileName: f.fileName,
-      fileSize: Math.max(0, Math.round(Number(f.fileSize) || 0)),
-      mimeType: f.mimeType,
-    })),
-    externalUrl: input.externalUrl.trim(),
-    ogTitle: input.ogTitle.trim(),
-    ogDescription: input.ogDescription.trim(),
-    ogImage: input.ogImage.trim(),
+    storageFileId: input.storageFileId.trim().slice(0, 128),
+    storageFileName: input.storageFileName.trim().slice(0, 255),
+    storageFileSize: Number.isFinite(Number(input.storageFileSize))
+      ? Math.max(0, Math.round(Number(input.storageFileSize)))
+      : 0,
+    storageMimeType: input.storageMimeType.trim().slice(0, 120),
+    files: sanitizeFileItems(input.files),
+    externalUrl: input.externalUrl.trim().slice(0, 1000),
+    ogTitle: input.ogTitle.trim().slice(0, 160),
+    ogDescription: input.ogDescription.trim().slice(0, 500),
+    ogImage: input.ogImage.trim().slice(0, 1000),
     noindex: Boolean(input.noindex),
     ctaButtonText: (input.ctaButtonText.trim() || 'Get Free Resource').slice(0, 80),
     successTitle: input.successTitle.trim().slice(0, 160),
@@ -294,12 +297,23 @@ function buildWritableResourcePayload(
     requireName: Boolean(input.requireName),
     requireCompany: Boolean(input.requireCompany),
     requirePhone: Boolean(input.requirePhone),
-    dataRetentionNote: input.dataRetentionNote.trim(),
+    dataRetentionNote: input.dataRetentionNote.trim().slice(0, 500),
     notifyOnSubmission: Boolean(input.notifyOnSubmission),
-    secondaryCtaLabel: input.secondaryCtaLabel.trim(),
-    secondaryCtaUrl: input.secondaryCtaUrl.trim(),
-    expiresAt: input.expiresAt.trim(),
-    redirectUrl: input.redirectUrl.trim(),
+    secondaryCtaLabel: input.secondaryCtaLabel.trim().slice(0, 120),
+    secondaryCtaUrl: input.secondaryCtaUrl.trim().slice(0, 1000),
+    expiresAt: input.expiresAt.trim().slice(0, 40),
+    redirectUrl: input.redirectUrl.trim().slice(0, 1000),
+  };
+}
+
+function buildWritableResourcePayload(
+  id: string,
+  ownerUid: string,
+  input: ResourceInput
+) {
+  return {
+    id,
+    ...buildNormalizedResourceFields(input),
     ownerUid,
   };
 }
@@ -334,48 +348,14 @@ export async function updateResource(
   if (!user) throw new Error('Not authenticated');
 
   const path = `resources/${existing.id}`;
-  const cleanNewSlug = input.slug.trim();
+  const normalized = buildNormalizedResourceFields(input);
+  const cleanNewSlug = normalized.slug;
   const oldSlug = existing.slug.trim();
   const wasEverPublished =
     existing.status === 'published' || Boolean(existing.publishedAt);
 
   const payload = {
-    slug: cleanNewSlug,
-    title: input.title.trim(),
-    shortDescription: input.shortDescription.trim(),
-    body: input.body.trim(),
-    category: input.category.trim(),
-    thumbnailUrl: input.thumbnailUrl.trim(),
-    status: input.status,
-    deliveryType: input.deliveryType,
-    storageFileId: input.storageFileId.trim(),
-    storageFileName: input.storageFileName.trim(),
-    storageFileSize: Math.max(0, Math.round(Number(input.storageFileSize) || 0)),
-    storageMimeType: input.storageMimeType.trim(),
-    files: (input.files || []).slice(0, 10).map((f) => ({
-      fileId: f.fileId,
-      fileName: f.fileName,
-      fileSize: Math.max(0, Math.round(Number(f.fileSize) || 0)),
-      mimeType: f.mimeType,
-    })),
-    externalUrl: input.externalUrl.trim(),
-    ogTitle: input.ogTitle.trim(),
-    ogDescription: input.ogDescription.trim(),
-    ogImage: input.ogImage.trim(),
-    noindex: Boolean(input.noindex),
-    ctaButtonText: (input.ctaButtonText.trim() || 'Get Free Resource').slice(0, 80),
-    successTitle: input.successTitle.trim().slice(0, 160),
-    successMessage: input.successMessage.trim().slice(0, 600),
-    downloadButtonText: input.downloadButtonText.trim().slice(0, 80),
-    requireName: Boolean(input.requireName),
-    requireCompany: Boolean(input.requireCompany),
-    requirePhone: Boolean(input.requirePhone),
-    dataRetentionNote: input.dataRetentionNote.trim(),
-    notifyOnSubmission: Boolean(input.notifyOnSubmission),
-    secondaryCtaLabel: input.secondaryCtaLabel.trim(),
-    secondaryCtaUrl: input.secondaryCtaUrl.trim(),
-    expiresAt: input.expiresAt.trim(),
-    redirectUrl: input.redirectUrl.trim(),
+    ...normalized,
     publishedAt:
       input.status === 'published'
         ? existing.publishedAt || serverTimestamp()
