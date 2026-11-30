@@ -31,6 +31,7 @@ import {
   signOutAdmin,
   testConnection,
   ADMIN_EMAIL,
+  FIREBASE_PROJECT_ID,
 } from '../lib/firebase';
 import {
   ALLOWED_FILE_EXTENSIONS,
@@ -212,7 +213,16 @@ export const AdminPage: React.FC = () => {
     try {
       await signInWithGoogle();
     } catch (err: any) {
-      setAuthError(err?.message || 'Sign-in cancelled or failed.');
+      const code = err?.code || '';
+      const msg = err?.message || '';
+      if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not in Firebase Auth's Authorized domains list for project "${FIREBASE_PROJECT_ID}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else {
+        setAuthError(msg || 'Sign-in cancelled or failed.');
+      }
     } finally {
       setSigningIn(false);
     }
@@ -629,8 +639,19 @@ export const AdminPage: React.FC = () => {
             Create gated lead-magnet pages, upload private files, and review submissions.
           </p>
           {authError && (
-            <div className="mt-4 p-3 rounded-[12px] bg-red-50 border border-red-200 text-[13px] text-red-700">
-              {authError}
+            <div className="mt-4 p-3 rounded-[12px] bg-red-50 border border-red-200 text-[13px] text-red-700 leading-relaxed">
+              <p>{authError}</p>
+              {authError.includes('Authorized domains') && (
+                <a
+                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-flex items-center gap-1 font-medium underline hover:opacity-80"
+                >
+                  Open Firebase Authorized Domains
+                  <ExternalLink size={12} />
+                </a>
+              )}
             </div>
           )}
           <button
