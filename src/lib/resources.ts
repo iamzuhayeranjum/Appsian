@@ -325,16 +325,38 @@ function assertValidResourceFields(fields: ReturnType<typeof buildNormalizedReso
 }
 
 function summarizePayloadShape(payload: Record<string, any>) {
+  const allowedKeys = new Set([
+    'id', 'slug', 'title', 'shortDescription', 'body', 'category', 'thumbnailUrl',
+    'status', 'deliveryType', 'storageFileId', 'storageFileName', 'storageFileSize',
+    'storageMimeType', 'files', 'externalUrl', 'ogTitle', 'ogDescription', 'ogImage',
+    'noindex', 'ctaButtonText', 'successTitle', 'successMessage', 'downloadButtonText',
+    'requireName', 'requireCompany', 'requirePhone',
+    'dataRetentionNote', 'notifyOnSubmission', 'secondaryCtaLabel', 'secondaryCtaUrl',
+    'expiresAt', 'redirectUrl', 'ownerUid', 'publishedAt', 'createdAt', 'updatedAt',
+  ]);
+  const keys = Object.keys(payload);
+  const extraKeys = keys.filter((k) => !allowedKeys.has(k));
   const stringLengths: Record<string, number> = {};
   for (const [k, v] of Object.entries(payload)) {
     if (typeof v === 'string') stringLengths[k] = v.length;
   }
+  const filesSummary = Array.isArray(payload.files)
+    ? payload.files.map((f: any) => ({
+        keys: f && typeof f === 'object' ? Object.keys(f) : [],
+        fileIdValid: typeof f?.fileId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(f.fileId),
+        fileNameLen: typeof f?.fileName === 'string' ? f.fileName.length : -1,
+        fileSizeIsInt: Number.isInteger(f?.fileSize) && f.fileSize >= 0,
+        mimeTypeLen: typeof f?.mimeType === 'string' ? f.mimeType.length : -1,
+      }))
+    : 'not-array';
   return {
-    keysCount: Object.keys(payload).length,
+    host: typeof window !== 'undefined' ? window.location.hostname : 'server',
+    keysCount: keys.length,
+    extraKeys,
     status: payload.status,
     deliveryType: payload.deliveryType,
-    filesCount: Array.isArray(payload.files) ? payload.files.length : -1,
-    storageFileSizeType: typeof payload.storageFileSize,
+    storageFileSizeIsInt: Number.isInteger(payload.storageFileSize) && payload.storageFileSize >= 0,
+    filesSummary,
     stringLengths,
   };
 }
@@ -371,8 +393,8 @@ export async function createResource(input: ResourceInput): Promise<Resource> {
     const snap = await getDoc(doc(db, 'resources', id));
     return normalizeResourceDoc(id, snap.data() || payload);
   } catch (error) {
-    console.error('Create resource payload shape:', summarizePayloadShape(payload));
-    handleFirestoreError(error, OperationType.CREATE, path);
+    const shape = summarizePayloadShape(payload);
+    handleFirestoreError(error, OperationType.CREATE, path, shape);
   }
 }
 
@@ -437,7 +459,8 @@ export async function updateResource(
     const updatedSnap = await getDoc(doc(db, 'resources', existing.id));
     return normalizeResourceDoc(existing.id, updatedSnap.data() || payload);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const shape = summarizePayloadShape(payload);
+    handleFirestoreError(error, OperationType.UPDATE, path, shape);
   }
 }
 
