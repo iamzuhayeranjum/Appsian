@@ -516,6 +516,22 @@ export async function getAuthToken(): Promise<string> {
   return user.getIdToken();
 }
 
+async function parseJsonResponse(res: Response, fallbackMessage: string): Promise<any> {
+  const raw = await res.text();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    if (res.status === 413) {
+      throw new Error('File exceeds the server upload limit (4.5 MB on Vercel serverless).');
+    }
+    const snippet = raw.replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(
+      `${fallbackMessage} (HTTP ${res.status}${snippet ? `: ${snippet}` : ''})`
+    );
+  }
+}
+
 export async function uploadPrivateFile(file: File): Promise<ResourceFileItem> {
   const token = await getAuthToken();
   const formData = new FormData();
@@ -529,9 +545,9 @@ export async function uploadPrivateFile(file: File): Promise<ResourceFileItem> {
     body: formData,
   });
 
-  const data = await res.json();
+  const data = await parseJsonResponse(res, 'Upload failed');
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Upload failed');
+    throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
   }
   return data.file as ResourceFileItem;
 }
@@ -546,7 +562,7 @@ export async function deletePrivateFile(fileId: string): Promise<void> {
     },
   });
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
+    const data = await parseJsonResponse(res, 'Failed to delete private file');
     throw new Error(data.error || 'Failed to delete private file');
   }
 }
@@ -564,7 +580,7 @@ export async function generateTestSignedDownloadUrl(
     },
     body: JSON.stringify({ fileId, expiresInMinutes }),
   });
-  const data = await res.json();
+  const data = await parseJsonResponse(res, 'Could not generate signed download URL');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Could not generate signed download URL');
   }
@@ -635,7 +651,7 @@ export async function listAdminSubmissions(filter?: {
   const res = await fetch(`/api/admin/submissions${qs ? `?${qs}` : ''}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const data = await res.json();
+  const data = await parseJsonResponse(res, 'Failed to load submissions');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to load submissions');
   }
@@ -655,7 +671,7 @@ export async function markAdminSubmissionsSeen(ids?: string[]): Promise<number> 
     },
     body: JSON.stringify({ ids }),
   });
-  const data = await res.json();
+  const data = await parseJsonResponse(res, 'Failed to mark submissions as seen');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to mark submissions as seen');
   }
@@ -668,7 +684,7 @@ export async function deleteAdminSubmission(id: string): Promise<void> {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
-  const data = await res.json();
+  const data = await parseJsonResponse(res, 'Failed to delete lead');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to delete lead');
   }
@@ -679,7 +695,7 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
   const res = await fetch('/api/admin/analytics', {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const data = await res.json();
+  const data = await parseJsonResponse(res, 'Failed to load analytics');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to load analytics');
   }

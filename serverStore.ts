@@ -1,11 +1,26 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { get as blobGet, list as blobList, put as blobPut } from '@vercel/blob';
 
-const DATA_DIR = path.resolve(process.cwd(), '.private_data');
-const STORE_PATH = path.resolve(DATA_DIR, 'leads_store.json');
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const LEADS_BLOB_PATH = 'appsian-private/leads_store.json';
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+function hasVercelBlobConfig(): boolean {
+  return Boolean(
+    (process.env.BLOB_READ_WRITE_TOKEN || '').trim() ||
+      (process.env.BLOB_STORE_ID || '').trim()
+  );
+}
+
+function getLocalStorePaths() {
+  const dataDir = path.resolve(process.cwd(), '.private_data');
+  const storePath = path.resolve(dataDir, 'leads_store.json');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  return { dataDir, storePath };
+}
 
 export interface SubmissionRecord {
   id: string;
@@ -50,12 +65,78 @@ interface LeadsStoreData {
   events: ResourceEventRecord[];
 }
 
-function readStore(): LeadsStoreData {
+async function readStreamToString(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
+async function putBlobJson(pathname: string, payload: unknown): Promise<void> {
+  const body = JSON.stringify(payload, null, 2);
   try {
-    if (!fs.existsSync(STORE_PATH)) {
+    await blobPut(pathname, body, {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: 'application/json',
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (msg.toLowerCase().includes('public store') || msg.toLowerCase().includes('access must be')) {
+      await blobPut(pathname, body, {
+        access: 'public',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType: 'application/json',
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+async function readStore(): Promise<LeadsStoreData> {
+  if (IS_VERCEL) {
+    if (!hasVercelBlobConfig()) {
       return { submissions: [], events: [] };
     }
-    const raw = fs.readFileSync(STORE_PATH, 'utf8');
+    try {
+      const { blobs } = await blobList({ prefix: LEADS_BLOB_PATH, limit: 5 });
+      const exact = blobs.find((b) => b.pathname === LEADS_BLOB_PATH);
+      if (!exact) return { submissions: [], events: [] };
+
+      let raw = '';
+      try {
+        const res = await blobGet(LEADS_BLOB_PATH, { access: 'private' });
+        if (res?.stream) {
+          raw = await readStreamToString(res.stream);
+        }
+      } catch {
+        const res = await fetch(exact.url, { cache: 'no-store' });
+        if (res.ok) raw = await res.text();
+      }
+      if (!raw) return { submissions: [], events: [] };
+      const parsed = JSON.parse(raw);
+      return {
+        submissions: Array.isArray(parsed?.submissions) ? parsed.submissions : [],
+        events: Array.isArray(parsed?.events) ? parsed.events : [],
+      };
+    } catch {
+      return { submissions: [], events: [] };
+    }
+  }
+
+  try {
+    const { storePath } = getLocalStorePaths();
+    if (!fs.existsSync(storePath)) {
+      return { submissions: [], events: [] };
+    }
+    const raw = fs.readFileSync(storePath, 'utf8');
     const parsed = JSON.parse(raw);
     return {
       submissions: Array.isArray(parsed?.submissions) ? parsed.submissions : [],
@@ -66,10 +147,19 @@ function readStore(): LeadsStoreData {
   }
 }
 
-function writeStore(data: LeadsStoreData): void {
-  const tmpPath = `${STORE_PATH}.${process.pid}.${Date.now()}.tmp`;
+async function writeStore(data: LeadsStoreData): Promise<void> {
+  if (IS_VERCEL) {
+    if (!hasVercelBlobConfig()) {
+      return;
+    }
+    await putBlobJson(LEADS_BLOB_PATH, data);
+    return;
+  }
+
+  const { storePath } = getLocalStorePaths();
+  const tmpPath = `${storePath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, STORE_PATH);
+  fs.renameSync(tmpPath, storePath);
 }
 
 // Per IP + per resource rate limiter (in-memory sliding window)
@@ -110,7 +200,7 @@ export function cleanUtmField(val: unknown, maxLen = 120): string {
   return val.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
 }
 
-export function recordAnonymousView(params: {
+export async function recordAnonymousView(params: {
   resourceId: string;
   resourceSlug: string;
   visitorId: string;
@@ -119,8 +209,8 @@ export function recordAnonymousView(params: {
   utmCampaign: string;
   utmContent: string;
   referrer: string;
-}): { recorded: boolean } {
-  const store = readStore();
+}): Promise<{ recorded: boolean }> {
+  const store = await readStore();
   const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
 
   const alreadyViewedRecently = store.events.some(
@@ -149,16 +239,15 @@ export function recordAnonymousView(params: {
     createdAt: new Date().toISOString(),
   });
 
-  // Retain up to 50,000 events safely
   if (store.events.length > 50000) {
     store.events = store.events.slice(-50000);
   }
 
-  writeStore(store);
+  await writeStore(store);
   return { recorded: true };
 }
 
-export function upsertSubmissionAndLogDownloads(params: {
+export async function upsertSubmissionAndLogDownloads(params: {
   resourceId: string;
   resourceSlug: string;
   resourceTitle: string;
@@ -175,8 +264,8 @@ export function upsertSubmissionAndLogDownloads(params: {
   utmContent: string;
   referrer: string;
   downloadsIssuedCount: number;
-}): { submission: SubmissionRecord; isRepeatRequest: boolean } {
-  const store = readStore();
+}): Promise<{ submission: SubmissionRecord; isRepeatRequest: boolean }> {
+  const store = await readStore();
   const normalizedEmail = params.email.trim().toLowerCase();
   const nowIso = new Date().toISOString();
 
@@ -258,15 +347,18 @@ export function upsertSubmissionAndLogDownloads(params: {
     store.events = store.events.slice(-50000);
   }
 
-  writeStore(store);
+  await writeStore(store);
   return { submission: savedSubmission, isRepeatRequest };
 }
 
-export function listSubmissions(filter?: { resourceId?: string; search?: string }): {
+export async function listSubmissions(filter?: {
+  resourceId?: string;
+  search?: string;
+}): Promise<{
   submissions: SubmissionRecord[];
   unseenCount: number;
-} {
-  const store = readStore();
+}> {
+  const store = await readStore();
   const unseenCount = store.submissions.filter((s) => !s.seen).length;
   let items = [...store.submissions];
 
@@ -286,14 +378,16 @@ export function listSubmissions(filter?: { resourceId?: string; search?: string 
   }
 
   items.sort(
-    (a, b) => Date.parse(b.lastRequestedAt || b.createdAt) - Date.parse(a.lastRequestedAt || a.createdAt)
+    (a, b) =>
+      Date.parse(b.lastRequestedAt || b.createdAt) -
+      Date.parse(a.lastRequestedAt || a.createdAt)
   );
 
   return { submissions: items, unseenCount };
 }
 
-export function markSubmissionsSeen(ids?: string[]): { unseenCount: number } {
-  const store = readStore();
+export async function markSubmissionsSeen(ids?: string[]): Promise<{ unseenCount: number }> {
+  const store = await readStore();
   const idSet = Array.isArray(ids) && ids.length > 0 ? new Set(ids) : null;
   let changed = false;
   store.submissions = store.submissions.map((s) => {
@@ -303,16 +397,16 @@ export function markSubmissionsSeen(ids?: string[]): { unseenCount: number } {
     }
     return s;
   });
-  if (changed) writeStore(store);
+  if (changed) await writeStore(store);
   return { unseenCount: store.submissions.filter((s) => !s.seen).length };
 }
 
-export function deleteSubmissionById(id: string): boolean {
-  const store = readStore();
+export async function deleteSubmissionById(id: string): Promise<boolean> {
+  const store = await readStore();
   const next = store.submissions.filter((s) => s.id !== id);
   if (next.length === store.submissions.length) return false;
   store.submissions = next;
-  writeStore(store);
+  await writeStore(store);
   return true;
 }
 
@@ -328,7 +422,7 @@ export interface ResourceAnalyticsSummary {
   utmSources: { source: string; count: number }[];
 }
 
-export function getAnalyticsSummary(): {
+export async function getAnalyticsSummary(): Promise<{
   totals: {
     views: number;
     uniqueVisitors: number;
@@ -338,8 +432,8 @@ export function getAnalyticsSummary(): {
   };
   byResource: ResourceAnalyticsSummary[];
   bySource: { source: string; submissions: number }[];
-} {
-  const store = readStore();
+}> {
+  const store = await readStore();
   const resourceMap = new Map<
     string,
     {
@@ -450,7 +544,6 @@ export function getAnalyticsSummary(): {
 
 function escapeCsvCell(raw: string): string {
   let str = String(raw ?? '');
-  // Prevent CSV formula injection in Excel/Google Sheets
   if (/^[=+\-@\t\r]/.test(str)) {
     str = `'${str}`;
   }

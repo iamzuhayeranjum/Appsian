@@ -1,6 +1,18 @@
 {
   "rewrites": [
     {
+      "source": "/api/lead",
+      "destination": "/api/lead"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "/api/handler?__route=/api/:path*"
+    },
+    {
+      "source": "/resources/:slug",
+      "destination": "/api/handler?__route=/resources/:slug"
+    },
+    {
       "source": "/((?!api/|audio/|assets/|logos/|.*\\..*).*)",
       "destination": "/index.html"
     }

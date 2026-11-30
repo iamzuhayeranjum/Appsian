@@ -173,7 +173,15 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
           return;
         }
 
-        const data = await res.json();
+        const raw = await res.text();
+        let data: any = {};
+        try {
+          data = raw ? JSON.parse(raw) : {};
+        } catch {
+          setStatusState('not-found');
+          setLoading(false);
+          return;
+        }
         if (!active) return;
 
         if (data.redirectTo) {
@@ -306,7 +314,14 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
         }),
       });
 
-      const data = await res.json();
+      const raw = await res.text();
+      let data: any = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch {
+        setSubmitError(`Unexpected server response (HTTP ${res.status}). Please try again.`);
+        return;
+      }
       if (!res.ok || !data.ok) {
         if (turnstileWidgetId.current && window.turnstile) {
           window.turnstile.reset(turnstileWidgetId.current);
