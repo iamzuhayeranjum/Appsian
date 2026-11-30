@@ -324,7 +324,8 @@ function assertValidResourceFields(fields: ReturnType<typeof buildNormalizedReso
   }
 }
 
-function summarizePayloadShape(payload: Record<string, any>) {
+function findRuleViolations(payload: Record<string, any>, uid: string): string[] {
+  const violations: string[] = [];
   const allowedKeys = new Set([
     'id', 'slug', 'title', 'shortDescription', 'body', 'category', 'thumbnailUrl',
     'status', 'deliveryType', 'storageFileId', 'storageFileName', 'storageFileSize',
@@ -334,30 +335,83 @@ function summarizePayloadShape(payload: Record<string, any>) {
     'dataRetentionNote', 'notifyOnSubmission', 'secondaryCtaLabel', 'secondaryCtaUrl',
     'expiresAt', 'redirectUrl', 'ownerUid', 'publishedAt', 'createdAt', 'updatedAt',
   ]);
-  const keys = Object.keys(payload);
-  const extraKeys = keys.filter((k) => !allowedKeys.has(k));
-  const stringLengths: Record<string, number> = {};
-  for (const [k, v] of Object.entries(payload)) {
-    if (typeof v === 'string') stringLengths[k] = v.length;
+  const requiredKeys = [
+    'id', 'slug', 'title', 'status', 'deliveryType',
+    'noindex', 'notifyOnSubmission', 'ownerUid', 'createdAt', 'updatedAt',
+  ];
+  for (const k of requiredKeys) {
+    if (!(k in payload)) violations.push(`missing:${k}`);
   }
-  const filesSummary = Array.isArray(payload.files)
-    ? payload.files.map((f: any) => ({
-        keys: f && typeof f === 'object' ? Object.keys(f) : [],
-        fileIdValid: typeof f?.fileId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(f.fileId),
-        fileNameLen: typeof f?.fileName === 'string' ? f.fileName.length : -1,
-        fileSizeIsInt: Number.isInteger(f?.fileSize) && f.fileSize >= 0,
-        mimeTypeLen: typeof f?.mimeType === 'string' ? f.mimeType.length : -1,
-      }))
-    : 'not-array';
+  for (const k of Object.keys(payload)) {
+    if (!allowedKeys.has(k)) violations.push(`extra:${k}`);
+  }
+  if (typeof payload.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.id)) {
+    violations.push('invalid:id');
+  }
+  if (
+    typeof payload.slug !== 'string' ||
+    payload.slug.length < 3 ||
+    payload.slug.length > 60 ||
+    !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(payload.slug) ||
+    (RESERVED_SLUGS as readonly string[]).includes(payload.slug)
+  ) {
+    violations.push(`invalid:slug(${String(payload.slug).length})`);
+  }
+  if (payload.ownerUid !== uid) violations.push('mismatch:ownerUid');
+  const maxLens: Record<string, number> = {
+    title: 160, shortDescription: 500, body: 20000, category: 80, thumbnailUrl: 4096,
+    storageFileId: 128, storageFileName: 255, storageMimeType: 120, externalUrl: 4096,
+    ogTitle: 160, ogDescription: 500, ogImage: 4096, ctaButtonText: 80,
+    successTitle: 160, successMessage: 600, downloadButtonText: 80,
+    dataRetentionNote: 500, secondaryCtaLabel: 120, secondaryCtaUrl: 4096,
+    expiresAt: 40, redirectUrl: 4096, ownerUid: 128,
+  };
+  for (const [k, max] of Object.entries(maxLens)) {
+    const val = payload[k];
+    if (typeof val !== 'string') violations.push(`nonstring:${k}:${typeof val}`);
+    else if (val.length > max) violations.push(`toolong:${k}:${val.length}>${max}`);
+  }
+  if (!Number.isInteger(payload.storageFileSize) || payload.storageFileSize < 0) {
+    violations.push(`badInt:storageFileSize:${String(payload.storageFileSize)}`);
+  }
+  if (!Array.isArray(payload.files) || payload.files.length > 10) {
+    violations.push('bad:filesArray');
+  } else if (payload.files.length > 0) {
+    const f = payload.files[0];
+    if (!f || typeof f !== 'object') violations.push('bad:files[0]');
+    else {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(String(f.fileId || ''))) violations.push('bad:files[0].fileId');
+      if (typeof f.fileName !== 'string' || f.fileName.length > 255) violations.push('bad:files[0].fileName');
+      if (!Number.isInteger(f.fileSize) || f.fileSize < 0) violations.push('bad:files[0].fileSize');
+      if (typeof f.mimeType !== 'string' || f.mimeType.length > 120) violations.push('bad:files[0].mimeType');
+    }
+  }
+  return violations;
+}
+
+async function collectDiagnosticDetails(payload: Record<string, any>, uid: string) {
+  let adminGet = 'unknown';
+  let connGet = 'unknown';
+  try {
+    const s = await getDoc(doc(db, 'admins', uid));
+    adminGet = s.exists() ? 'exists' : 'missing';
+  } catch (e: any) {
+    adminGet = `err:${e?.code || e?.message || 'fail'}`;
+  }
+  try {
+    const c = await getDoc(doc(db, 'test', 'connection'));
+    connGet = c.exists() ? 'exists' : 'missing';
+  } catch (e: any) {
+    connGet = `err:${e?.code || e?.message || 'fail'}`;
+  }
   return {
     host: typeof window !== 'undefined' ? window.location.hostname : 'server',
-    keysCount: keys.length,
-    extraKeys,
+    adminGet,
+    connGet,
+    violations: findRuleViolations(payload, uid),
     status: payload.status,
     deliveryType: payload.deliveryType,
-    storageFileSizeIsInt: Number.isInteger(payload.storageFileSize) && payload.storageFileSize >= 0,
-    filesSummary,
-    stringLengths,
+    filesCount: Array.isArray(payload.files) ? payload.files.length : -1,
   };
 }
 
@@ -393,8 +447,8 @@ export async function createResource(input: ResourceInput): Promise<Resource> {
     const snap = await getDoc(doc(db, 'resources', id));
     return normalizeResourceDoc(id, snap.data() || payload);
   } catch (error) {
-    const shape = summarizePayloadShape(payload);
-    handleFirestoreError(error, OperationType.CREATE, path, shape);
+    const details = await collectDiagnosticDetails(payload, user.uid);
+    handleFirestoreError(error, OperationType.CREATE, path, details);
   }
 }
 
@@ -459,8 +513,8 @@ export async function updateResource(
     const updatedSnap = await getDoc(doc(db, 'resources', existing.id));
     return normalizeResourceDoc(existing.id, updatedSnap.data() || payload);
   } catch (error) {
-    const shape = summarizePayloadShape(payload);
-    handleFirestoreError(error, OperationType.UPDATE, path, shape);
+    const details = await collectDiagnosticDetails(payload, user.uid);
+    handleFirestoreError(error, OperationType.UPDATE, path, details);
   }
 }
 
