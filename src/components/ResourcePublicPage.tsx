@@ -365,26 +365,63 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
   const renderSecondaryCta = (secondaryLabel: string, secondaryUrl: string) => {
     if (!secondaryLabel || !secondaryUrl) return null;
     const isInternal = secondaryUrl.startsWith('/');
+
+    const qMarkIdx = secondaryLabel.indexOf('?');
+    const hasSplitPrompt = qMarkIdx > 6 && qMarkIdx < secondaryLabel.length - 4;
+    const leadPrompt = hasSplitPrompt ? secondaryLabel.slice(0, qMarkIdx + 1).trim() : '';
+    const actionText = hasSplitPrompt
+      ? secondaryLabel.slice(qMarkIdx + 1).trim()
+      : secondaryLabel.trim();
+
+    const innerContent = (
+      <>
+        <div className="min-w-0 flex-1 text-left">
+          {leadPrompt && (
+            <p className="text-[12px] font-medium text-[#5B5F68] leading-snug mb-0.5">
+              {leadPrompt}
+            </p>
+          )}
+          <p className="text-[13.5px] font-semibold text-[#111827] group-hover:text-[#2341D8] leading-snug break-words transition-colors">
+            {actionText}
+          </p>
+        </div>
+        <span className="w-8 h-8 rounded-[9px] bg-white border border-black/[0.08] shadow-[0_1px_2px_rgba(15,23,42,0.05)] flex items-center justify-center shrink-0 text-[#3555F0] group-hover:border-[#3555F0]/35 group-hover:bg-[#3555F0] group-hover:text-white transition-all">
+          {isInternal ? (
+            <ArrowUpRight
+              size={15}
+              className="transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+            />
+          ) : (
+            <ExternalLink
+              size={14}
+              className="transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+            />
+          )}
+        </span>
+      </>
+    );
+
+    const cardClass =
+      'group w-full min-h-[52px] px-4 py-3 rounded-[14px] bg-[#F7F9FC] hover:bg-[#EEF3FF] border border-black/[0.08] hover:border-[#3555F0]/30 flex items-center justify-between gap-3 transition-all';
+
     return (
       <div className="pt-4 border-t border-black/[0.06]">
         {isInternal ? (
           <button
             type="button"
             onClick={() => navigate(secondaryUrl)}
-            className="w-full h-[44px] px-4 rounded-[12px] bg-[#F5F6F8] hover:bg-[#EBEEF3] text-[#111827] text-[13.5px] font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className={`${cardClass} cursor-pointer`}
           >
-            <span>{secondaryLabel}</span>
-            <ArrowUpRight size={15} className="text-[#3555F0]" />
+            {innerContent}
           </button>
         ) : (
           <a
             href={secondaryUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="w-full h-[44px] px-4 rounded-[12px] bg-[#F5F6F8] hover:bg-[#EBEEF3] text-[#111827] text-[13.5px] font-medium flex items-center justify-center gap-2 transition-colors"
+            className={cardClass}
           >
-            <span>{secondaryLabel}</span>
-            <ExternalLink size={14} className="text-[#3555F0]" />
+            {innerContent}
           </a>
         )}
       </div>

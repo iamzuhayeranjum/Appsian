@@ -83,6 +83,7 @@ async function putBlobJson(pathname: string, payload: unknown): Promise<void> {
       access: 'private',
       addRandomSuffix: false,
       allowOverwrite: true,
+      cacheControlMaxAge: 60,
       contentType: 'application/json',
     });
   } catch (err: any) {
@@ -92,6 +93,7 @@ async function putBlobJson(pathname: string, payload: unknown): Promise<void> {
         access: 'public',
         addRandomSuffix: false,
         allowOverwrite: true,
+        cacheControlMaxAge: 60,
         contentType: 'application/json',
       });
       return;
@@ -106,19 +108,26 @@ async function readStore(): Promise<LeadsStoreData> {
       return { submissions: [], events: [] };
     }
     try {
-      const { blobs } = await blobList({ prefix: LEADS_BLOB_PATH, limit: 5 });
-      const exact = blobs.find((b) => b.pathname === LEADS_BLOB_PATH);
-      if (!exact) return { submissions: [], events: [] };
-
       let raw = '';
       try {
-        const res = await blobGet(LEADS_BLOB_PATH, { access: 'private' });
+        const res = await blobGet(LEADS_BLOB_PATH, { access: 'private', useCache: false });
         if (res?.stream) {
           raw = await readStreamToString(res.stream);
         }
       } catch {
-        const res = await fetch(exact.url, { cache: 'no-store' });
-        if (res.ok) raw = await res.text();
+        try {
+          const res = await blobGet(LEADS_BLOB_PATH, { access: 'public', useCache: false });
+          if (res?.stream) {
+            raw = await readStreamToString(res.stream);
+          }
+        } catch {
+          const { blobs } = await blobList({ prefix: LEADS_BLOB_PATH, limit: 5 });
+          const exact = blobs.find((b) => b.pathname === LEADS_BLOB_PATH);
+          if (!exact) return { submissions: [], events: [] };
+          const sep = exact.url.includes('?') ? '&' : '?';
+          const res = await fetch(`${exact.url}${sep}t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) raw = await res.text();
+        }
       }
       if (!raw) return { submissions: [], events: [] };
       const parsed = JSON.parse(raw);

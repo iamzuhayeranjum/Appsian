@@ -196,12 +196,14 @@ async function putBlobWithPrivateFallback(
   contentType: string,
   allowOverwrite = false
 ): Promise<{ url: string; pathname: string; access: 'private' | 'public' }> {
+  const cacheOpt = allowOverwrite ? { cacheControlMaxAge: 60 } : {};
   try {
     const res = await blobPut(pathname, body, {
       access: 'private',
       addRandomSuffix: false,
       allowOverwrite,
       contentType,
+      ...cacheOpt,
     });
     return { url: res.url, pathname: res.pathname, access: 'private' };
   } catch (err: any) {
@@ -212,6 +214,7 @@ async function putBlobWithPrivateFallback(
         addRandomSuffix: false,
         allowOverwrite,
         contentType,
+        ...cacheOpt,
       });
       return { url: res.url, pathname: res.pathname, access: 'public' };
     }
@@ -223,19 +226,26 @@ async function readFilesMeta(): Promise<Record<string, PrivateFileRecord>> {
   if (IS_VERCEL) {
     if (!hasVercelBlobConfig()) return {};
     try {
-      const { blobs } = await blobList({ prefix: BLOB_FILES_META_PATH, limit: 5 });
-      const exact = blobs.find((b) => b.pathname === BLOB_FILES_META_PATH);
-      if (!exact) return {};
-
       let raw = '';
       try {
-        const res = await blobGet(BLOB_FILES_META_PATH, { access: 'private' });
+        const res = await blobGet(BLOB_FILES_META_PATH, { access: 'private', useCache: false });
         if (res?.stream) {
           raw = (await readStreamToBuffer(res.stream)).toString('utf8');
         }
       } catch {
-        const res = await fetch(exact.url, { cache: 'no-store' });
-        if (res.ok) raw = await res.text();
+        try {
+          const res = await blobGet(BLOB_FILES_META_PATH, { access: 'public', useCache: false });
+          if (res?.stream) {
+            raw = (await readStreamToBuffer(res.stream)).toString('utf8');
+          }
+        } catch {
+          const { blobs } = await blobList({ prefix: BLOB_FILES_META_PATH, limit: 5 });
+          const exact = blobs.find((b) => b.pathname === BLOB_FILES_META_PATH);
+          if (!exact) return {};
+          const sep = exact.url.includes('?') ? '&' : '?';
+          const res = await fetch(`${exact.url}${sep}t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) raw = await res.text();
+        }
       }
       if (!raw) return {};
       const parsed = JSON.parse(raw);
@@ -253,6 +263,75 @@ async function readFilesMeta(): Promise<Record<string, PrivateFileRecord>> {
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     return {};
+  }
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  zip: 'application/zip',
+  json: 'application/json',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv',
+  txt: 'text/plain',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+};
+
+async function resolvePrivateFileRecord(
+  fileId: string,
+  meta: Record<string, PrivateFileRecord>,
+  fallbackRef?: { fileName?: string; fileSize?: number; mimeType?: string }
+): Promise<PrivateFileRecord | null> {
+  if (meta[fileId]) return meta[fileId];
+
+  if (IS_VERCEL) {
+    if (!hasVercelBlobConfig()) return null;
+    try {
+      const prefix = `${BLOB_FILES_PREFIX}${fileId}.`;
+      const { blobs } = await blobList({ prefix, limit: 5 });
+      const matched = blobs.find((b) => b.pathname.startsWith(prefix));
+      if (!matched) return null;
+      const storedName = path.basename(matched.pathname);
+      const safeExt = path.extname(storedName).replace('.', '').toLowerCase() || 'bin';
+      const inferredMime = MIME_BY_EXT[safeExt] || 'application/octet-stream';
+      return {
+        fileId,
+        fileName: fallbackRef?.fileName ? sanitizeDisplayFileName(fallbackRef.fileName) : storedName,
+        safeExt,
+        mimeType: (fallbackRef?.mimeType || '').trim() || inferredMime,
+        fileSize: Number(fallbackRef?.fileSize || matched.size || 0),
+        storedName,
+        blobPathname: matched.pathname,
+        blobUrl: matched.url,
+        uploadedBy: 'recovered',
+        createdAt: new Date().toISOString(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const { storageDir } = getLocalStoragePaths();
+    const entries = fs.readdirSync(storageDir);
+    const matchedName = entries.find((entry) => entry.startsWith(`${fileId}.`));
+    if (!matchedName) return null;
+    const safeExt = path.extname(matchedName).replace('.', '').toLowerCase() || 'bin';
+    const stat = fs.statSync(path.resolve(storageDir, matchedName));
+    return {
+      fileId,
+      fileName: fallbackRef?.fileName ? sanitizeDisplayFileName(fallbackRef.fileName) : matchedName,
+      safeExt,
+      mimeType: (fallbackRef?.mimeType || '').trim() || MIME_BY_EXT[safeExt] || 'application/octet-stream',
+      fileSize: Number(fallbackRef?.fileSize || stat.size || 0),
+      storedName: matchedName,
+      uploadedBy: 'recovered',
+      createdAt: new Date().toISOString(),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -914,11 +993,13 @@ export function mountResourceBackendRoutes(
             : [];
 
         for (const f of candidateFiles) {
-          if (f.fileId && meta[f.fileId]) {
+          if (!f.fileId) continue;
+          const record = await resolvePrivateFileRecord(f.fileId, meta, f);
+          if (record) {
             const signed = createSignedDownloadUrl(f.fileId, 10, resource.slug);
             downloads.push({
-              fileName: meta[f.fileId].fileName || f.fileName,
-              fileSize: meta[f.fileId].fileSize || f.fileSize,
+              fileName: record.fileName || f.fileName,
+              fileSize: record.fileSize || f.fileSize,
               downloadUrl: signed.downloadUrl,
               expiresAt: signed.expiresAt,
             });
@@ -1155,7 +1236,8 @@ export function mountResourceBackendRoutes(
         return res.status(400).json({ ok: false, error: 'Invalid file ID' });
       }
       const meta = await readFilesMeta();
-      if (!meta[fileId]) {
+      const record = await resolvePrivateFileRecord(fileId, meta);
+      if (!record) {
         return res.status(404).json({ ok: false, error: 'Private file not found' });
       }
       const signed = createSignedDownloadUrl(fileId, 10);
@@ -1268,21 +1350,31 @@ export function mountResourceBackendRoutes(
       return res.status(403).send('Invalid download signature.');
     }
 
+    let matchedResourceFile: ResourceFileRef | undefined;
     if (scope !== 'admin-test') {
       const resource = await lookupPublishedResourceBySlug(scope);
       if (!resource || isResourceExpired(resource.expiresAt)) {
         return res.status(410).send('This resource is no longer available for download.');
       }
-      const belongsToResource =
-        resource.storageFileId === fileId ||
-        (Array.isArray(resource.files) && resource.files.some((f) => f?.fileId === fileId));
+      matchedResourceFile = Array.isArray(resource.files)
+        ? resource.files.find((f) => f?.fileId === fileId)
+        : undefined;
+      const belongsToResource = resource.storageFileId === fileId || Boolean(matchedResourceFile);
       if (!belongsToResource) {
         return res.status(403).send('This file is not associated with the requested resource.');
+      }
+      if (!matchedResourceFile && resource.storageFileId === fileId) {
+        matchedResourceFile = {
+          fileId: resource.storageFileId,
+          fileName: resource.storageFileName || 'resource-file',
+          fileSize: resource.storageFileSize || 0,
+          mimeType: resource.storageMimeType || 'application/octet-stream',
+        };
       }
     }
 
     const meta = await readFilesMeta();
-    const record = meta[fileId];
+    const record = await resolvePrivateFileRecord(fileId, meta, matchedResourceFile);
     if (!record) {
       return res.status(404).send('File not found.');
     }
@@ -1300,19 +1392,27 @@ export function mountResourceBackendRoutes(
         return res.status(503).send('File storage is not configured.');
       }
       try {
+        const target = record.blobPathname || `${BLOB_FILES_PREFIX}${record.storedName}`;
         if (record.blobAccess === 'public' && record.blobUrl) {
-          const upstream = await fetch(record.blobUrl);
+          const upstream = await fetch(record.blobUrl, { cache: 'no-store' });
           if (!upstream.ok) return res.status(404).send('File is no longer available.');
           const buf = Buffer.from(await upstream.arrayBuffer());
           return res.status(200).send(buf);
         }
-        const target = record.blobPathname || `${BLOB_FILES_PREFIX}${record.storedName}`;
-        const blobRes = await blobGet(target, { access: 'private' });
-        if (!blobRes?.stream) {
-          return res.status(404).send('File is no longer available.');
+        try {
+          const blobRes = await blobGet(target, { access: 'private', useCache: false });
+          if (blobRes?.stream) {
+            const buf = await readStreamToBuffer(blobRes.stream);
+            return res.status(200).send(buf);
+          }
+        } catch {
+          const pubRes = await blobGet(target, { access: 'public', useCache: false });
+          if (pubRes?.stream) {
+            const buf = await readStreamToBuffer(pubRes.stream);
+            return res.status(200).send(buf);
+          }
         }
-        const buf = await readStreamToBuffer(blobRes.stream);
-        return res.status(200).send(buf);
+        return res.status(404).send('File is no longer available.');
       } catch (err) {
         console.error('[download] Vercel Blob read failed:', err);
         return res.status(404).send('File is no longer available.');
