@@ -5,6 +5,9 @@
 
 export interface SubmitDemoRequestPayload {
   source: 'hero' | 'final-cta' | 'booking-page';
+  bookingType?: 'standard' | 'founding_pilot';
+  bookingSource?: string;
+  tag?: string;
   name?: string;
   email: string;
   business?: string;
@@ -25,19 +28,25 @@ export type DemoRequestPayload = SubmitDemoRequestPayload;
 
 export async function submitDemoRequest(
   payload: SubmitDemoRequestPayload
-): Promise<{ ok: boolean; success?: boolean }> {
-  // Extract UTM parameters from window.location if not explicitly passed
+): Promise<{ ok: boolean; success?: boolean; bookingType?: string; tag?: string }> {
+  // Extract UTM parameters and booking metadata from window.location if not explicitly passed
   let utm: Record<string, string> = { ...(payload.utm || {}) };
-  if (typeof window !== 'undefined' && (!payload.utm || Object.keys(payload.utm).length === 0)) {
+  let urlBookingType = '';
+  let urlBookingSource = '';
+  if (typeof window !== 'undefined') {
     try {
       const params = new URLSearchParams(window.location.search);
-      const utmKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'] as const;
-      for (const k of utmKeys) {
-        const val = params.get(k);
-        if (val && val.trim()) {
-          utm[k] = val.trim();
+      if (!payload.utm || Object.keys(payload.utm).length === 0) {
+        const utmKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'] as const;
+        for (const k of utmKeys) {
+          const val = params.get(k);
+          if (val && val.trim()) {
+            utm[k] = val.trim();
+          }
         }
       }
+      urlBookingType = (params.get('booking_type') || '').trim();
+      urlBookingSource = (params.get('source') || '').trim();
     } catch {
       // ignore query parsing errors
     }
@@ -46,9 +55,26 @@ export async function submitDemoRequest(
   const pageUrl =
     payload.pageUrl || (typeof window !== 'undefined' ? window.location.href : '');
 
+  const resolvedBookingType =
+    payload.bookingType || (urlBookingType === 'founding_pilot' ? 'founding_pilot' : 'standard');
+  const resolvedBookingSource =
+    payload.bookingSource ||
+    urlBookingSource ||
+    (payload.source === 'booking-page'
+      ? resolvedBookingType === 'founding_pilot'
+        ? 'founding_pilot_page'
+        : 'booking_page'
+      : payload.source);
+  const resolvedTag =
+    payload.tag ||
+    (resolvedBookingType === 'founding_pilot' ? 'founding_pilot' : 'standard_booking');
+
   // Build clean payload with only non-empty fields
   const body: Record<string, any> = {
     source: payload.source,
+    booking_type: resolvedBookingType,
+    booking_source: resolvedBookingSource,
+    tag: resolvedTag,
     email: payload.email.trim(),
   };
 

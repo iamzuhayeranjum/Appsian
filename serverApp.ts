@@ -17,8 +17,10 @@ import {
   isBotUserAgent,
   listSubmissions,
   markSubmissionsSeen,
+  recordAnonymousEvent,
   recordAnonymousView,
   sendResourceLeadNotifications,
+  upsertBookingSubmission,
   upsertSubmissionAndLogDownloads,
 } from './serverStore.ts';
 
@@ -756,9 +758,81 @@ export function mountResourceBackendRoutes(
     resolveHtmlTemplate: (req: Request) => Promise<string | null>;
   }
 ): void {
-  // Preserve existing lead submission endpoint
+  // Preserve existing lead submission endpoint & persist bookings/pilots locally
   app.post('/api/lead', express.json({ limit: '25kb' }), async (req, res) => {
-    if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
+    const body = req.body || {};
+
+    if (typeof body.hp === 'string' && body.hp.trim().length > 0) {
+      return res.status(200).json({ ok: true });
+    }
+
+    const source = typeof body.source === 'string' ? body.source.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+
+    if (
+      !['hero', 'final-cta', 'booking-page'].includes(source) ||
+      !email ||
+      email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      (source !== 'final-cta' && (!name || name.length > 200))
+    ) {
+      return res.status(400).json({ ok: false, error: 'Invalid request' });
+    }
+
+    const rawBookingType = typeof body.booking_type === 'string' ? body.booking_type.trim() : '';
+    const rawBookingSource = typeof body.booking_source === 'string' ? body.booking_source.trim() : '';
+    const rawTag = typeof body.tag === 'string' ? body.tag.trim() : '';
+    const isFoundingPilot = rawBookingType === 'founding_pilot' || rawTag === 'founding_pilot';
+    const bookingType: 'standard' | 'founding_pilot' = isFoundingPilot ? 'founding_pilot' : 'standard';
+    const tag = isFoundingPilot ? 'founding_pilot' : 'standard_booking';
+    const bookingSource =
+      rawBookingSource ||
+      (source === 'booking-page'
+        ? isFoundingPilot
+          ? 'founding_pilot_page'
+          : 'booking_page'
+        : source);
+
+    const handles = Array.isArray(body.handles)
+      ? body.handles
+          .filter((h: unknown) => typeof h === 'string' && h.trim())
+          .map((h: string) => h.trim().slice(0, 80))
+          .slice(0, 12)
+      : [];
+    const utm = body.utm && typeof body.utm === 'object' ? body.utm : {};
+
+    // In local Express/Node mode, persist directly into .private_data/leads_store.json.
+    // On Vercel, leadHandler persists directly into appsian-private/leads_store.json.
+    if (!IS_VERCEL) {
+      try {
+        await upsertBookingSubmission({
+          bookingType,
+          bookingSource,
+          tag,
+          email,
+          name: cleanUtmField(body.name, 200),
+          business: cleanUtmField(body.business, 500),
+          phone: cleanUtmField(body.phone, 500),
+          trade: cleanUtmField(body.trade, 500),
+          website: cleanUtmField(body.website, 500),
+          services: cleanUtmField(body.services, 1000),
+          monthlyCalls: cleanUtmField(body.monthlyCalls, 500),
+          whenUnanswered: cleanUtmField(body.whenUnanswered, 500),
+          handles,
+          pageUrl: cleanUtmField(body.pageUrl, 300),
+          utmSource: cleanUtmField(utm.utm_source),
+          utmMedium: cleanUtmField(utm.utm_medium),
+          utmCampaign: cleanUtmField(utm.utm_campaign),
+          utmContent: cleanUtmField(utm.utm_content),
+          referrer: cleanUtmField(req.headers['referer'] || '', 300),
+        });
+      } catch (err) {
+        console.error('[lead] Failed to persist local booking submission:', err);
+      }
+    }
+
+    if (IS_VERCEL || (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID)) {
       try {
         await leadHandler(req, res);
       } catch (err) {
@@ -768,11 +842,39 @@ export function mountResourceBackendRoutes(
       return;
     }
 
-    const body = req.body || {};
-    if (!body.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email))) {
-      return res.status(400).json({ ok: false, error: 'Invalid request' });
+    return res.status(200).json({ ok: true, devMode: true, bookingType, tag, source: bookingSource });
+  });
+
+  // Public funnel tracking for /founding-pilot views and CTA clicks
+  app.post('/api/public/track', express.json({ limit: '10kb' }), async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (isBotUserAgent(req.headers['user-agent'])) {
+      return res.status(200).json({ ok: true, ignored: 'bot' });
     }
-    return res.status(200).json({ ok: true, devMode: true });
+    const page = String(req.body?.page || '').trim();
+    const eventType = String(req.body?.eventType || '').trim();
+    if (page !== 'founding-pilot' || (eventType !== 'view' && eventType !== 'cta_click')) {
+      return res.status(400).json({ ok: false, error: 'Unsupported tracking payload' });
+    }
+    const visitorId = cleanUtmField(req.body?.visitorId, 80);
+    if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid visitor identifier' });
+    }
+
+    const result = await recordAnonymousEvent({
+      resourceId: '__booking_founding_pilot__',
+      resourceSlug: 'founding-pilot',
+      eventType,
+      visitorId,
+      location: cleanUtmField(req.body?.location, 80),
+      utmSource: cleanUtmField(req.body?.utmSource),
+      utmMedium: cleanUtmField(req.body?.utmMedium),
+      utmCampaign: cleanUtmField(req.body?.utmCampaign),
+      utmContent: cleanUtmField(req.body?.utmContent),
+      referrer: cleanUtmField(req.body?.referrer, 300),
+    });
+
+    return res.status(200).json({ ok: true, ...result });
   });
 
   // ---------------- PUBLIC RESOURCE ENDPOINTS ----------------

@@ -17,9 +17,11 @@ import { db, auth, handleFirestoreError, OperationType } from './firebase';
 export const RESERVED_SLUGS = [
   'admin',
   'api',
+  'book',
+  'booking',
+  'founding-pilot',
   'login',
   'new',
-  'booking',
   'privacy',
   'resources',
   'terms',
@@ -723,10 +725,21 @@ export interface AdminSubmission {
   resourceId: string;
   resourceSlug: string;
   resourceTitle: string;
+  submissionType?: 'resource' | 'standard_booking' | 'founding_pilot';
+  bookingType?: 'standard' | 'founding_pilot';
+  bookingSource?: string;
+  tag?: string;
   email: string;
   name: string;
   company: string;
   phone: string;
+  trade?: string;
+  website?: string;
+  services?: string;
+  monthlyCalls?: string;
+  whenUnanswered?: string;
+  handles?: string[];
+  pageUrl?: string;
   agreedPrivacy: boolean;
   consentMarketing: boolean;
   consentTimestamp: string;
@@ -749,6 +762,7 @@ export interface ResourceAnalyticsItem {
   views: number;
   uniqueVisitors: number;
   downloads: number;
+  ctaClicks?: number;
   submissions: number;
   conversionRate: number;
   utmSources: { source: string; count: number }[];
@@ -759,11 +773,56 @@ export interface AdminAnalyticsData {
     views: number;
     uniqueVisitors: number;
     downloads: number;
+    ctaClicks?: number;
     submissions: number;
     conversionRate: number;
   };
   byResource: ResourceAnalyticsItem[];
   bySource: { source: string; submissions: number }[];
+}
+
+export function getOrCreateAnonymousVisitorId(): string {
+  if (typeof window === 'undefined') return 'server_anon';
+  try {
+    const key = 'appsian_anon_visitor_id';
+    let id = window.localStorage.getItem(key) || '';
+    if (!id || !/^[a-zA-Z0-9_-]{8,80}$/.test(id)) {
+      id = `v_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+      window.localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+
+export async function trackPublicFunnelEvent(params: {
+  page: 'founding-pilot';
+  eventType: 'view' | 'cta_click';
+  location?: string;
+}): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    const q = new URLSearchParams(window.location.search);
+    await fetch('/api/public/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        page: params.page,
+        eventType: params.eventType,
+        location: params.location || '',
+        visitorId: getOrCreateAnonymousVisitorId(),
+        utmSource: q.get('utm_source') || '',
+        utmMedium: q.get('utm_medium') || '',
+        utmCampaign: q.get('utm_campaign') || '',
+        utmContent: q.get('utm_content') || '',
+        referrer: document.referrer || '',
+      }),
+    });
+  } catch {
+    // Non-blocking funnel analytics
+  }
 }
 
 export async function listAdminSubmissions(filter?: {

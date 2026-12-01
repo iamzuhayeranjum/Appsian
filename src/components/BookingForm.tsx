@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowRight, Check, ChevronDown, Loader2, AlertCircle } from 'lucide-react';
+import { track } from '@vercel/analytics';
 import { submitDemoRequest } from '../lib/submitDemoRequest';
 
 const BUSINESS_TYPES = [
@@ -179,12 +180,30 @@ const UnderlineSelect: React.FC<{
 
 interface BookingFormProps {
   onSuccess: (info: { firstName: string; business: string }) => void;
+  bookingType?: 'standard' | 'founding_pilot';
+  bookingSource?: string;
 }
 
-export const BookingForm: React.FC<BookingFormProps> = ({ onSuccess }) => {
+export const BookingForm: React.FC<BookingFormProps> = ({
+  onSuccess,
+  bookingType: propBookingType,
+  bookingSource: propBookingSource,
+}) => {
   const [values, setValues] = useState<FormValues>(() => {
     const q = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
     return { ...EMPTY, name: q.get('name') || '', email: q.get('email') || '' };
+  });
+  const [resolvedBookingType, setResolvedBookingType] = useState<'standard' | 'founding_pilot'>(() => {
+    if (propBookingType) return propBookingType;
+    const q = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    return q.get('booking_type') === 'founding_pilot' ? 'founding_pilot' : 'standard';
+  });
+  const [resolvedBookingSource, setResolvedBookingSource] = useState<string>(() => {
+    if (propBookingSource) return propBookingSource;
+    const q = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    const src = (q.get('source') || '').trim();
+    if (src) return src;
+    return q.get('booking_type') === 'founding_pilot' ? 'founding_pilot_page' : 'booking_page';
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [honeypot, setHoneypot] = useState('');
@@ -203,7 +222,19 @@ export const BookingForm: React.FC<BookingFormProps> = ({ onSuccess }) => {
         email: qEmail ? qEmail.trim() : v.email,
       }));
     }
-  }, []);
+    const qBookingType = q.get('booking_type') === 'founding_pilot' ? 'founding_pilot' : 'standard';
+    const nextType = propBookingType || qBookingType;
+    const qSource = (q.get('source') || '').trim();
+    const nextSource =
+      propBookingSource ||
+      qSource ||
+      (nextType === 'founding_pilot' ? 'founding_pilot_page' : 'booking_page');
+    setResolvedBookingType(nextType);
+    setResolvedBookingSource(nextSource);
+  }, [propBookingType, propBookingSource]);
+
+  const isFoundingPilot = resolvedBookingType === 'founding_pilot';
+  const resolvedTag = isFoundingPilot ? 'founding_pilot' : 'standard_booking';
 
   const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => {
     setValues((v) => ({ ...v, [key]: value }));
@@ -258,6 +289,9 @@ export const BookingForm: React.FC<BookingFormProps> = ({ onSuccess }) => {
     try {
       await submitDemoRequest({
         source: 'booking-page',
+        bookingType: resolvedBookingType,
+        bookingSource: resolvedBookingSource,
+        tag: resolvedTag,
         name: values.name.trim(),
         business: values.business_name.trim(),
         email: values.email.trim(),
@@ -270,6 +304,16 @@ export const BookingForm: React.FC<BookingFormProps> = ({ onSuccess }) => {
         handles: values.receptionist_tasks,
         hp: honeypot,
       });
+
+      try {
+        track('booking_completed', {
+          booking_type: resolvedBookingType,
+          booking_source: resolvedBookingSource,
+          tag: resolvedTag,
+        });
+      } catch {
+        // ignore client analytics errors
+      }
 
       onSuccess({
         firstName: values.name.trim().split(' ')[0],
@@ -502,7 +546,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({ onSuccess }) => {
               </>
             ) : (
               <>
-                <span>Get My Free Demo</span>
+                <span>{isFoundingPilot ? 'Apply for Founding Pilot' : 'Get My Free Demo'}</span>
                 <ArrowRight className="btn-arrow w-4 h-4 text-white" strokeWidth={2} />
               </>
             )}
@@ -511,7 +555,11 @@ export const BookingForm: React.FC<BookingFormProps> = ({ onSuccess }) => {
 
         <p className="flex items-center gap-2 text-[13px] text-[#64748b] mt-1">
           <Check className="w-3.5 h-3.5 text-[#2563eb] shrink-0" strokeWidth={2.4} aria-hidden="true" />
-          <span>No obligation. No commitment. Just a personalized demo for your business.</span>
+          <span>
+            {isFoundingPilot
+              ? '£0 setup fee & £0 monthly management fee for 30 days. Only pay actual AI and phone usage.'
+              : 'No obligation. No commitment. Just a personalized demo for your business.'}
+          </span>
         </p>
       </div>
     </form>

@@ -27,10 +27,21 @@ export interface SubmissionRecord {
   resourceId: string;
   resourceSlug: string;
   resourceTitle: string;
+  submissionType?: 'resource' | 'standard_booking' | 'founding_pilot';
+  bookingType?: 'standard' | 'founding_pilot';
+  bookingSource?: string;
+  tag?: string;
   email: string;
   name: string;
   company: string;
   phone: string;
+  trade?: string;
+  website?: string;
+  services?: string;
+  monthlyCalls?: string;
+  whenUnanswered?: string;
+  handles?: string[];
+  pageUrl?: string;
   agreedPrivacy: boolean;
   consentMarketing: boolean;
   consentTimestamp: string;
@@ -50,8 +61,9 @@ export interface ResourceEventRecord {
   id: string;
   resourceId: string;
   resourceSlug: string;
-  eventType: 'view' | 'download';
+  eventType: 'view' | 'download' | 'cta_click' | 'booking_completed';
   visitorId: string;
+  location?: string;
   utmSource: string;
   utmMedium: string;
   utmCampaign: string;
@@ -219,27 +231,43 @@ export async function recordAnonymousView(params: {
   utmContent: string;
   referrer: string;
 }): Promise<{ recorded: boolean }> {
+  return recordAnonymousEvent({ ...params, eventType: 'view' });
+}
+
+export async function recordAnonymousEvent(params: {
+  resourceId: string;
+  resourceSlug: string;
+  eventType: 'view' | 'cta_click';
+  visitorId: string;
+  location?: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+}): Promise<{ recorded: boolean }> {
   const store = await readStore();
-  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
-
-  const alreadyViewedRecently = store.events.some(
-    (ev) =>
-      ev.eventType === 'view' &&
-      ev.resourceId === params.resourceId &&
-      ev.visitorId === params.visitorId &&
-      Date.parse(ev.createdAt) >= cutoffMs
-  );
-
-  if (alreadyViewedRecently) {
-    return { recorded: false };
+  if (params.eventType === 'view') {
+    const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+    const alreadyViewedRecently = store.events.some(
+      (ev) =>
+        ev.eventType === 'view' &&
+        ev.resourceId === params.resourceId &&
+        ev.visitorId === params.visitorId &&
+        Date.parse(ev.createdAt) >= cutoffMs
+    );
+    if (alreadyViewedRecently) {
+      return { recorded: false };
+    }
   }
 
   store.events.push({
     id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
     resourceId: params.resourceId,
     resourceSlug: params.resourceSlug,
-    eventType: 'view',
+    eventType: params.eventType,
     visitorId: params.visitorId,
+    ...(params.location ? { location: params.location } : {}),
     utmSource: params.utmSource,
     utmMedium: params.utmMedium,
     utmCampaign: params.utmCampaign,
@@ -290,6 +318,7 @@ export async function upsertSubmissionAndLogDownloads(params: {
     const prev = store.submissions[existingIndex];
     savedSubmission = {
       ...prev,
+      submissionType: 'resource',
       resourceSlug: params.resourceSlug,
       resourceTitle: params.resourceTitle,
       name: params.name || prev.name,
@@ -315,6 +344,7 @@ export async function upsertSubmissionAndLogDownloads(params: {
       resourceId: params.resourceId,
       resourceSlug: params.resourceSlug,
       resourceTitle: params.resourceTitle,
+      submissionType: 'resource',
       email: normalizedEmail,
       name: params.name,
       company: params.company,
@@ -360,6 +390,139 @@ export async function upsertSubmissionAndLogDownloads(params: {
   return { submission: savedSubmission, isRepeatRequest };
 }
 
+export async function upsertBookingSubmission(params: {
+  bookingType: 'standard' | 'founding_pilot';
+  bookingSource: string;
+  tag: string;
+  email: string;
+  name: string;
+  business: string;
+  phone: string;
+  trade: string;
+  website: string;
+  services: string;
+  monthlyCalls: string;
+  whenUnanswered: string;
+  handles: string[];
+  pageUrl: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string;
+  referrer: string;
+}): Promise<{ submission: SubmissionRecord; isRepeatRequest: boolean }> {
+  const store = await readStore();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const isPilot = params.bookingType === 'founding_pilot';
+  const resourceId = isPilot ? '__booking_founding_pilot__' : '__booking_standard__';
+  const resourceSlug = isPilot ? 'founding-pilot' : 'booking';
+  const resourceTitle = isPilot
+    ? '30-Day Founding Pilot Application'
+    : 'Standard Demo Booking';
+  const submissionType: SubmissionRecord['submissionType'] = isPilot
+    ? 'founding_pilot'
+    : 'standard_booking';
+
+  const existingIndex = store.submissions.findIndex(
+    (s) => s.resourceId === resourceId && s.email === normalizedEmail
+  );
+
+  let savedSubmission: SubmissionRecord;
+  let isRepeatRequest = false;
+
+  if (existingIndex >= 0) {
+    isRepeatRequest = true;
+    const prev = store.submissions[existingIndex];
+    savedSubmission = {
+      ...prev,
+      submissionType,
+      bookingType: params.bookingType,
+      bookingSource: params.bookingSource || prev.bookingSource,
+      tag: params.tag,
+      resourceSlug,
+      resourceTitle,
+      name: params.name || prev.name,
+      company: params.business || prev.company,
+      phone: params.phone || prev.phone,
+      trade: params.trade || prev.trade,
+      website: params.website || prev.website,
+      services: params.services || prev.services,
+      monthlyCalls: params.monthlyCalls || prev.monthlyCalls,
+      whenUnanswered: params.whenUnanswered || prev.whenUnanswered,
+      handles: params.handles.length > 0 ? params.handles : prev.handles,
+      pageUrl: params.pageUrl || prev.pageUrl,
+      utmSource: prev.utmSource || params.utmSource,
+      utmMedium: prev.utmMedium || params.utmMedium,
+      utmCampaign: prev.utmCampaign || params.utmCampaign,
+      utmContent: prev.utmContent || params.utmContent,
+      referrer: prev.referrer || params.referrer,
+      repeatCount: (prev.repeatCount || 1) + 1,
+      seen: false,
+      lastRequestedAt: nowIso,
+    };
+    store.submissions[existingIndex] = savedSubmission;
+  } else {
+    savedSubmission = {
+      id: `sub_${crypto.randomUUID().replace(/-/g, '')}`,
+      resourceId,
+      resourceSlug,
+      resourceTitle,
+      submissionType,
+      bookingType: params.bookingType,
+      bookingSource: params.bookingSource,
+      tag: params.tag,
+      email: normalizedEmail,
+      name: params.name,
+      company: params.business,
+      phone: params.phone,
+      trade: params.trade,
+      website: params.website,
+      services: params.services,
+      monthlyCalls: params.monthlyCalls,
+      whenUnanswered: params.whenUnanswered,
+      handles: params.handles,
+      pageUrl: params.pageUrl,
+      agreedPrivacy: false,
+      consentMarketing: false,
+      consentTimestamp: nowIso,
+      policyVersion: '2026-11',
+      utmSource: params.utmSource,
+      utmMedium: params.utmMedium,
+      utmCampaign: params.utmCampaign,
+      utmContent: params.utmContent,
+      referrer: params.referrer,
+      repeatCount: 1,
+      seen: false,
+      createdAt: nowIso,
+      lastRequestedAt: nowIso,
+    };
+    store.submissions.unshift(savedSubmission);
+  }
+
+  store.events.push({
+    id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
+    resourceId,
+    resourceSlug,
+    eventType: 'booking_completed',
+    visitorId: '',
+    location: params.bookingSource,
+    utmSource: params.utmSource,
+    utmMedium: params.utmMedium,
+    utmCampaign: params.utmCampaign,
+    utmContent: params.utmContent,
+    referrer: params.referrer,
+    createdAt: nowIso,
+  });
+
+  if (store.events.length > 50000) {
+    store.events = store.events.slice(-50000);
+  }
+
+  await writeStore(store);
+  return { submission: savedSubmission, isRepeatRequest };
+}
+
 export async function listSubmissions(filter?: {
   resourceId?: string;
   search?: string;
@@ -382,7 +545,10 @@ export async function listSubmissions(filter?: {
         s.name.toLowerCase().includes(q) ||
         s.company.toLowerCase().includes(q) ||
         s.resourceTitle.toLowerCase().includes(q) ||
-        s.utmSource.toLowerCase().includes(q)
+        s.utmSource.toLowerCase().includes(q) ||
+        (s.tag || '').toLowerCase().includes(q) ||
+        (s.bookingSource || '').toLowerCase().includes(q) ||
+        (s.trade || '').toLowerCase().includes(q)
     );
   }
 
@@ -426,6 +592,7 @@ export interface ResourceAnalyticsSummary {
   views: number;
   uniqueVisitors: number;
   downloads: number;
+  ctaClicks: number;
   submissions: number;
   conversionRate: number;
   utmSources: { source: string; count: number }[];
@@ -436,6 +603,7 @@ export async function getAnalyticsSummary(): Promise<{
     views: number;
     uniqueVisitors: number;
     downloads: number;
+    ctaClicks: number;
     submissions: number;
     conversionRate: number;
   };
@@ -452,10 +620,17 @@ export async function getAnalyticsSummary(): Promise<{
       views: number;
       visitorIds: Set<string>;
       downloads: number;
+      ctaClicks: number;
       submissions: number;
       sourceCounts: Map<string, number>;
     }
   >();
+
+  const defaultTitleForSlug = (resourceId: string, resourceSlug: string): string => {
+    if (resourceId === '__booking_founding_pilot__') return '30-Day Founding Pilot';
+    if (resourceId === '__booking_standard__') return 'Standard Demo Booking';
+    return resourceSlug;
+  };
 
   const ensureEntry = (resourceId: string, resourceSlug: string, resourceTitle?: string) => {
     let entry = resourceMap.get(resourceId);
@@ -463,10 +638,11 @@ export async function getAnalyticsSummary(): Promise<{
       entry = {
         resourceId,
         resourceSlug,
-        resourceTitle: resourceTitle || resourceSlug,
+        resourceTitle: resourceTitle || defaultTitleForSlug(resourceId, resourceSlug),
         views: 0,
         visitorIds: new Set<string>(),
         downloads: 0,
+        ctaClicks: 0,
         submissions: 0,
         sourceCounts: new Map<string, number>(),
       };
@@ -490,6 +666,8 @@ export async function getAnalyticsSummary(): Promise<{
       }
     } else if (ev.eventType === 'download') {
       entry.downloads += 1;
+    } else if (ev.eventType === 'cta_click') {
+      entry.ctaClicks += 1;
     }
   }
 
@@ -503,12 +681,14 @@ export async function getAnalyticsSummary(): Promise<{
 
   let totalViews = 0;
   let totalDownloads = 0;
+  let totalCtaClicks = 0;
   const totalSubmissions = store.submissions.length;
 
   const byResource: ResourceAnalyticsSummary[] = [];
   for (const entry of resourceMap.values()) {
     totalViews += entry.views;
     totalDownloads += entry.downloads;
+    totalCtaClicks += entry.ctaClicks;
     const uniqueCount = entry.visitorIds.size;
     const conversionRate =
       uniqueCount > 0 ? Math.round((entry.submissions / uniqueCount) * 1000) / 10 : 0;
@@ -520,6 +700,7 @@ export async function getAnalyticsSummary(): Promise<{
       views: entry.views,
       uniqueVisitors: uniqueCount,
       downloads: entry.downloads,
+      ctaClicks: entry.ctaClicks,
       submissions: entry.submissions,
       conversionRate,
       utmSources: Array.from(entry.sourceCounts.entries())
@@ -543,6 +724,7 @@ export async function getAnalyticsSummary(): Promise<{
       views: totalViews,
       uniqueVisitors: globalUnique,
       downloads: totalDownloads,
+      ctaClicks: totalCtaClicks,
       submissions: totalSubmissions,
       conversionRate: overallConversion,
     },
@@ -565,12 +747,22 @@ function escapeCsvCell(raw: string): string {
 export function buildSubmissionsCsv(submissions: SubmissionRecord[]): string {
   const headers = [
     'Lead ID',
+    'Submission Type',
+    'Booking Type',
+    'Booking Source',
+    'Tag',
     'Resource Title',
     'Resource Slug',
     'Email',
     'Name',
     'Company',
     'Phone',
+    'Trade',
+    'Website',
+    'Services',
+    'Monthly Calls',
+    'Missed Call Handling',
+    'Requested AI Tasks',
     'Repeat Requests',
     'Agreed Privacy Policy',
     'Marketing Consent',
@@ -588,12 +780,22 @@ export function buildSubmissionsCsv(submissions: SubmissionRecord[]): string {
   const rows = submissions.map((s) =>
     [
       s.id,
+      s.submissionType || 'resource',
+      s.bookingType || '',
+      s.bookingSource || '',
+      s.tag || '',
       s.resourceTitle,
       s.resourceSlug,
       s.email,
       s.name,
       s.company,
       s.phone,
+      s.trade || '',
+      s.website || '',
+      s.services || '',
+      s.monthlyCalls || '',
+      s.whenUnanswered || '',
+      Array.isArray(s.handles) ? s.handles.join('; ') : '',
       String(s.repeatCount || 1),
       s.agreedPrivacy ? 'yes' : 'no',
       s.consentMarketing ? 'yes' : 'no',

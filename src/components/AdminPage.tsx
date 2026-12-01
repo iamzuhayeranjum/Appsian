@@ -561,7 +561,10 @@ export const AdminPage: React.FC = () => {
           sub.name.toLowerCase().includes(q) ||
           sub.company.toLowerCase().includes(q) ||
           sub.resourceTitle.toLowerCase().includes(q) ||
-          sub.utmSource.toLowerCase().includes(q)
+          sub.utmSource.toLowerCase().includes(q) ||
+          (sub.tag || '').toLowerCase().includes(q) ||
+          (sub.bookingSource || '').toLowerCase().includes(q) ||
+          (sub.trade || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -976,7 +979,7 @@ export const AdminPage: React.FC = () => {
                   type="text"
                   value={submissionsSearch}
                   onChange={(e) => setSubmissionsSearch(e.target.value)}
-                  placeholder="Search email, name, company, or UTM source…"
+                  placeholder="Search email, name, company, tag, trade, or UTM source…"
                   className="w-full h-[38px] pl-9 pr-3.5 rounded-[10px] bg-[#F5F6F8] text-[13.5px] text-[#111827] focus:outline-none"
                 />
               </div>
@@ -986,7 +989,9 @@ export const AdminPage: React.FC = () => {
                 onChange={(e) => setSubmissionsResourceFilter(e.target.value)}
                 className="h-[38px] px-3 rounded-[10px] bg-[#F5F6F8] text-[13px] text-[#111827] focus:outline-none"
               >
-                <option value="all">All resources</option>
+                <option value="all">All submissions & resources</option>
+                <option value="__booking_founding_pilot__">Founding Pilot Applications</option>
+                <option value="__booking_standard__">Standard Demo Bookings</option>
                 {resources.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.title}
@@ -1009,13 +1014,25 @@ export const AdminPage: React.FC = () => {
                 </h2>
                 <p className="mt-1.5 text-[13.5px] text-[#5B5F68] max-w-md mx-auto">
                   {submissions.length === 0
-                    ? 'When visitors submit a resource form, their details and consent timestamps appear here.'
+                    ? 'When visitors submit a booking, pilot application, or resource form, their details appear here.'
                     : 'Try clearing your filter or search query.'}
                 </p>
               </div>
             ) : (
               <div className="space-y-3">
-                {filteredSubmissions.map((sub) => (
+                {filteredSubmissions.map((sub) => {
+                  const isPilot =
+                    sub.bookingType === 'founding_pilot' ||
+                    sub.submissionType === 'founding_pilot' ||
+                    sub.resourceId === '__booking_founding_pilot__';
+                  const isStandardBooking =
+                    !isPilot &&
+                    (sub.bookingType === 'standard' ||
+                      sub.submissionType === 'standard_booking' ||
+                      sub.resourceId === '__booking_standard__');
+                  const isBookingLead = isPilot || isStandardBooking;
+
+                  return (
                   <div
                     key={sub.id}
                     className={`bg-white rounded-[20px] p-5 border transition-colors ${
@@ -1030,6 +1047,19 @@ export const AdminPage: React.FC = () => {
                           {!sub.seen && (
                             <span className="px-2 py-0.5 rounded-full bg-[#3555F0] text-white text-[11px] font-semibold">
                               New
+                            </span>
+                          )}
+                          {isPilot ? (
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#E8FAF1] text-[#0F7A5A] border border-[#A7F3D0] text-[11px] font-semibold">
+                              Founding Pilot
+                            </span>
+                          ) : isStandardBooking ? (
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#EEF4FF] text-[#1D4ED8] border border-[#BFDBFE] text-[11px] font-semibold">
+                              Standard Booking
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#F3F4F6] text-[#374151] text-[11px] font-semibold">
+                              Resource
                             </span>
                           )}
                           <span className="text-[15.5px] font-semibold text-[#111827]">
@@ -1055,28 +1085,75 @@ export const AdminPage: React.FC = () => {
 
                         <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[#5B5F68]">
                           <span>
-                            Resource: <strong className="text-[#111827]">{sub.resourceTitle}</strong>
+                            {isBookingLead ? 'Flow:' : 'Resource:'}{' '}
+                            <strong className="text-[#111827]">{sub.resourceTitle}</strong>
                           </span>
                           <span>·</span>
                           <span>Last requested: {formatShortDate(sub.lastRequestedAt)}</span>
+                          {sub.trade && (
+                            <>
+                              <span>·</span>
+                              <span>Trade: <strong className="text-[#111827]">{sub.trade}</strong></span>
+                            </>
+                          )}
+                          {sub.monthlyCalls && (
+                            <>
+                              <span>·</span>
+                              <span>{sub.monthlyCalls} calls/mo</span>
+                            </>
+                          )}
                         </div>
 
+                        {(sub.services || sub.whenUnanswered || sub.website || (sub.handles && sub.handles.length > 0)) && (
+                          <div className="text-[12.5px] text-[#5B5F68] space-y-0.5 bg-[#F8FAFC] border border-black/[0.04] rounded-[10px] px-3 py-2">
+                            {sub.services && (
+                              <p><span className="font-medium text-[#374151]">Services:</span> {sub.services}</p>
+                            )}
+                            {sub.whenUnanswered && (
+                              <p><span className="font-medium text-[#374151]">Unanswered flow:</span> {sub.whenUnanswered}</p>
+                            )}
+                            {sub.handles && sub.handles.length > 0 && (
+                              <p><span className="font-medium text-[#374151]">Tasks:</span> {sub.handles.join(', ')}</p>
+                            )}
+                            {sub.website && (
+                              <p><span className="font-medium text-[#374151]">Website:</span> {sub.website}</p>
+                            )}
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#F3F4F6] text-[#374151] text-[11.5px]">
-                            Privacy v{sub.policyVersion}
-                          </span>
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium ${
-                              sub.consentMarketing
-                                ? 'bg-[#E8FAF1] text-[#0F9D6B]'
-                                : 'bg-gray-100 text-[#6B7280]'
-                            }`}
-                          >
-                            Marketing: {sub.consentMarketing ? 'Opted in' : 'No'}
-                          </span>
+                          {isBookingLead ? (
+                            <>
+                              {sub.tag && (
+                                <span className="px-2.5 py-0.5 rounded-full bg-[#F3F4F6] text-[#374151] text-[11.5px] font-mono">
+                                  tag: {sub.tag}
+                                </span>
+                              )}
+                              {sub.bookingSource && (
+                                <span className="px-2.5 py-0.5 rounded-full bg-[#F3F4F6] text-[#374151] text-[11.5px]">
+                                  source: {sub.bookingSource}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <span className="px-2.5 py-0.5 rounded-full bg-[#F3F4F6] text-[#374151] text-[11.5px]">
+                                Privacy v{sub.policyVersion}
+                              </span>
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium ${
+                                  sub.consentMarketing
+                                    ? 'bg-[#E8FAF1] text-[#0F9D6B]'
+                                    : 'bg-gray-100 text-[#6B7280]'
+                                }`}
+                              >
+                                Marketing: {sub.consentMarketing ? 'Opted in' : 'No'}
+                              </span>
+                            </>
+                          )}
                           {sub.utmSource && (
                             <span className="px-2.5 py-0.5 rounded-full bg-[#EEF4FF] text-[#3555F0] text-[11.5px] font-medium">
-                              source: {sub.utmSource}
+                              utm: {sub.utmSource}
                               {sub.utmMedium ? ` / ${sub.utmMedium}` : ''}
                               {sub.utmCampaign ? ` (${sub.utmCampaign})` : ''}
                             </span>
@@ -1110,7 +1187,8 @@ export const AdminPage: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1248,21 +1326,22 @@ export const AdminPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Per-Resource Breakdown */}
+                {/* Per-Resource & Funnel Breakdown */}
                 <div className="bg-white rounded-[22px] p-6 border border-black/[0.06] space-y-4 overflow-x-auto">
                   <h2 className="text-[16px] font-semibold text-[#111827]">
-                    Performance by Resource
+                    Performance by Resource & Funnel
                   </h2>
                   {analytics.byResource.length === 0 ? (
                     <p className="text-[13.5px] text-[#6B7280]">
-                      No resource activity recorded yet.
+                      No resource or funnel activity recorded yet.
                     </p>
                   ) : (
-                    <table className="w-full text-left border-collapse min-w-[680px]">
+                    <table className="w-full text-left border-collapse min-w-[740px]">
                       <thead>
                         <tr className="border-b border-black/[0.06] text-[12px] font-semibold text-[#6B7280] uppercase tracking-wider">
-                          <th className="py-2.5 pr-4">Resource</th>
+                          <th className="py-2.5 pr-4">Page / Resource</th>
                           <th className="py-2.5 px-3">Unique Visitors</th>
+                          <th className="py-2.5 px-3">CTA Clicks</th>
                           <th className="py-2.5 px-3">Downloads</th>
                           <th className="py-2.5 px-3">Leads</th>
                           <th className="py-2.5 px-3">Conversion</th>
@@ -1270,28 +1349,48 @@ export const AdminPage: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-black/[0.05] text-[13.5px]">
-                        {analytics.byResource.map((row) => (
+                        {analytics.byResource.map((row) => {
+                          const isBookingFunnel =
+                            row.resourceId === '__booking_founding_pilot__' ||
+                            row.resourceId === '__booking_standard__';
+                          const routePath = isBookingFunnel
+                            ? `/${row.resourceSlug}`
+                            : `/resources/${row.resourceSlug}`;
+                          return (
                           <tr key={row.resourceId}>
                             <td className="py-3 pr-4">
                               <p className="font-medium text-[#111827]">{row.resourceTitle}</p>
                               <code className="text-[12px] text-[#3555F0]">
-                                /resources/{row.resourceSlug}
+                                {routePath}
                               </code>
                             </td>
-                            <td className="py-3 px-3 text-[#374151]">{row.uniqueVisitors}</td>
-                            <td className="py-3 px-3 text-[#374151]">{row.downloads}</td>
-                            <td className="py-3 px-3 font-medium text-[#111827]">
+                            <td className="py-3 px-3 text-[#374151] tabular-nums">{row.uniqueVisitors}</td>
+                            <td className="py-3 px-3 text-[#374151] tabular-nums">{row.ctaClicks ?? 0}</td>
+                            <td className="py-3 px-3 text-[#374151] tabular-nums">{row.downloads}</td>
+                            <td className="py-3 px-3 font-medium text-[#111827] tabular-nums">
                               {row.submissions}
                             </td>
-                            <td className="py-3 px-3 font-medium text-[#0F9D6B]">
+                            <td className="py-3 px-3 font-medium text-[#0F9D6B] tabular-nums">
                               {row.conversionRate}%
                             </td>
                             <td className="py-3 pl-3 text-right">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleCopyLinkedInLink(row.resourceSlug, row.resourceId)
-                                }
+                                onClick={async () => {
+                                  if (isBookingFunnel) {
+                                    const url = `${window.location.origin}${routePath}?utm_source=linkedin&utm_medium=social&utm_campaign=${encodeURIComponent(row.resourceSlug)}`;
+                                    try {
+                                      await navigator.clipboard.writeText(url);
+                                      setCopiedId(row.resourceId);
+                                      showToast('Tracking link copied.');
+                                      setTimeout(() => setCopiedId((prev) => (prev === row.resourceId ? null : prev)), 2000);
+                                    } catch {
+                                      showToast(url);
+                                    }
+                                  } else {
+                                    handleCopyLinkedInLink(row.resourceSlug, row.resourceId);
+                                  }
+                                }}
                                 className="h-8 px-3 rounded-[9px] bg-[#EEF4FF] text-[#3555F0] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-[#E0EBFF]"
                               >
                                 {copiedId === row.resourceId ? (
@@ -1307,7 +1406,8 @@ export const AdminPage: React.FC = () => {
                               </button>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   )}

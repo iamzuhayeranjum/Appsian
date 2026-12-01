@@ -29,6 +29,7 @@ import { Preloader, useAppReady, setGlobalAppReady, restorePageScroll } from './
 import { Analytics } from '@vercel/analytics/react';
 import { usePathname, navigate } from './lib/navigate';
 import { BookingPage } from './components/BookingPage';
+import { FoundingPilotPage } from './components/FoundingPilotPage';
 import { AdminPage } from './components/AdminPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { ResourcePublicPage } from './components/ResourcePublicPage';
@@ -53,6 +54,7 @@ export default function App() {
   useEffect(() => {
     if (
       pathname === '/booking' ||
+      pathname === '/founding-pilot' ||
       pathname === '/admin' ||
       pathname === '/login' ||
       pathname === '/privacy' ||
@@ -106,6 +108,16 @@ export default function App() {
   const handlePlanSelect = (_planName: string) => {
     navigate('/booking');
   };
+
+  // Dedicated 30-Day Founding Pilot landing page
+  if (pathname === '/founding-pilot') {
+    return (
+      <ErrorBoundary>
+        <FoundingPilotPage />
+        <Analytics />
+      </ErrorBoundary>
+    );
+  }
 
   // If path is '/booking', render the standalone BookingPage
   if (pathname === '/booking') {

@@ -15,6 +15,9 @@ export interface BookingPayload {
   monthly_calls: string;
   missed_call_handling: string;
   receptionist_tasks: string[];
+  bookingType?: 'standard' | 'founding_pilot';
+  bookingSource?: string;
+  tag?: string;
   hp?: string;
 }
 
@@ -24,6 +27,9 @@ export async function submitBooking(
   try {
     await submitDemoRequest({
       source: 'booking-page',
+      bookingType: payload.bookingType,
+      bookingSource: payload.bookingSource,
+      tag: payload.tag,
       name: payload.name,
       business: payload.business_name,
       email: payload.email,

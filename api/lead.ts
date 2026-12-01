@@ -1,14 +1,25 @@
 // api/lead.ts
 // Vercel Serverless Function (Node.js runtime)
-// Telegram credentials are read strictly from server-side environment variables.
+// Telegram, Resend, and Vercel Blob credentials are read strictly from server-side environment variables.
+
+import crypto from 'crypto';
+import { get as blobGet, list as blobList, put as blobPut } from '@vercel/blob';
+
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const BLOB_LEADS_PATH = 'appsian-private/leads_store.json';
+
+function hasVercelBlobConfig(): boolean {
+  return Boolean(
+    (process.env.BLOB_READ_WRITE_TOKEN || '').trim() ||
+      (process.env.BLOB_STORE_ID || '').trim()
+  );
+}
 
 interface RateLimitRecord {
   count: number;
   resetAt: number;
 }
 
-// In-memory rate limiting map.
-// Note: This is best effort because serverless instances do not share memory.
 const rateLimitMap = new Map<string, RateLimitRecord>();
 
 function checkRateLimit(ip: string): boolean {
@@ -31,26 +42,21 @@ function checkRateLimit(ip: string): boolean {
 
 function isAllowedOrigin(originHeader?: string): boolean {
   if (!originHeader) {
-    // Missing origin/referer is accepted (e.g. same-origin form submissions, privacy settings)
     return true;
   }
   try {
     const url = new URL(originHeader);
     const hostname = url.hostname.toLowerCase();
 
-    // Allow appsianai.digital and any subdomain (e.g. www.appsianai.digital)
     if (hostname === 'appsianai.digital' || hostname.endsWith('.appsianai.digital')) {
       return true;
     }
-    // Allow Vercel deployments and preview URLs
     if (hostname.endsWith('.vercel.app')) {
       return true;
     }
-    // Allow local development
     if (hostname === 'localhost' || hostname === '127.0.0.1') {
       return true;
     }
-    // Allow Cloud Run / AI Studio preview
     if (
       hostname.endsWith('.run.app') ||
       hostname.endsWith('.aistudio.google.com') ||
@@ -65,11 +71,9 @@ function isAllowedOrigin(originHeader?: string): boolean {
 }
 
 async function parseRequestBody(req: any): Promise<any> {
-  // If already parsed as object
   if (req.body && typeof req.body === 'object') {
     return req.body;
   }
-  // If passed as string
   if (typeof req.body === 'string') {
     try {
       return JSON.parse(req.body);
@@ -77,7 +81,6 @@ async function parseRequestBody(req: any): Promise<any> {
       return null;
     }
   }
-  // If req.body is undefined and req is a stream (Node.js IncomingMessage)
   if (typeof req.on === 'function') {
     try {
       const chunks: Buffer[] = [];
@@ -95,23 +98,219 @@ async function parseRequestBody(req: any): Promise<any> {
 }
 
 function escapeHtml(str: string): string {
-  return str
+  return String(str || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
 
+function cleanStr(val: unknown, maxLen = 120): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+async function readStreamToString(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
+async function persistBookingToVercelBlob(params: {
+  bookingType: 'standard' | 'founding_pilot';
+  bookingSource: string;
+  tag: string;
+  email: string;
+  name: string;
+  business: string;
+  phone: string;
+  trade: string;
+  website: string;
+  services: string;
+  monthlyCalls: string;
+  whenUnanswered: string;
+  handles: string[];
+  pageUrl: string;
+  utm: Record<string, string>;
+  referrer: string;
+}): Promise<boolean> {
+  if (!IS_VERCEL || !hasVercelBlobConfig()) {
+    return false;
+  }
+
+  let submissions: any[] = [];
+  let events: any[] = [];
+
+  try {
+    let raw = '';
+    try {
+      const blobRes = await blobGet(BLOB_LEADS_PATH, { access: 'private', useCache: false });
+      if (blobRes?.stream) raw = await readStreamToString(blobRes.stream);
+    } catch {
+      try {
+        const blobRes = await blobGet(BLOB_LEADS_PATH, { access: 'public', useCache: false });
+        if (blobRes?.stream) raw = await readStreamToString(blobRes.stream);
+      } catch {
+        const { blobs } = await blobList({ prefix: BLOB_LEADS_PATH, limit: 5 });
+        const exact = blobs.find((b) => b.pathname === BLOB_LEADS_PATH);
+        if (exact) {
+          const sep = exact.url.includes('?') ? '&' : '?';
+          const res = await fetch(`${exact.url}${sep}t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) raw = await res.text();
+        }
+      }
+    }
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      submissions = Array.isArray(parsed?.submissions) ? parsed.submissions : [];
+      events = Array.isArray(parsed?.events) ? parsed.events : [];
+    }
+  } catch {
+    submissions = [];
+    events = [];
+  }
+
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const isPilot = params.bookingType === 'founding_pilot';
+  const resourceId = isPilot ? '__booking_founding_pilot__' : '__booking_standard__';
+  const resourceSlug = isPilot ? 'founding-pilot' : 'booking';
+  const resourceTitle = isPilot ? '30-Day Founding Pilot Application' : 'Standard Demo Booking';
+  const submissionType = isPilot ? 'founding_pilot' : 'standard_booking';
+
+  const utmSource = cleanStr(params.utm?.utm_source, 120);
+  const utmMedium = cleanStr(params.utm?.utm_medium, 120);
+  const utmCampaign = cleanStr(params.utm?.utm_campaign, 120);
+  const utmContent = cleanStr(params.utm?.utm_content, 120);
+
+  const existingIndex = submissions.findIndex(
+    (s) => s.resourceId === resourceId && s.email === normalizedEmail
+  );
+
+  if (existingIndex >= 0) {
+    const prev = submissions[existingIndex];
+    submissions[existingIndex] = {
+      ...prev,
+      submissionType,
+      bookingType: params.bookingType,
+      bookingSource: params.bookingSource || prev.bookingSource || '',
+      tag: params.tag,
+      resourceSlug,
+      resourceTitle,
+      name: params.name || prev.name || '',
+      company: params.business || prev.company || '',
+      phone: params.phone || prev.phone || '',
+      trade: params.trade || prev.trade || '',
+      website: params.website || prev.website || '',
+      services: params.services || prev.services || '',
+      monthlyCalls: params.monthlyCalls || prev.monthlyCalls || '',
+      whenUnanswered: params.whenUnanswered || prev.whenUnanswered || '',
+      handles: params.handles.length > 0 ? params.handles : prev.handles || [],
+      pageUrl: params.pageUrl || prev.pageUrl || '',
+      utmSource: prev.utmSource || utmSource,
+      utmMedium: prev.utmMedium || utmMedium,
+      utmCampaign: prev.utmCampaign || utmCampaign,
+      utmContent: prev.utmContent || utmContent,
+      referrer: prev.referrer || params.referrer,
+      repeatCount: (prev.repeatCount || 1) + 1,
+      seen: false,
+      lastRequestedAt: nowIso,
+    };
+  } else {
+    submissions.unshift({
+      id: `sub_${crypto.randomUUID().replace(/-/g, '')}`,
+      resourceId,
+      resourceSlug,
+      resourceTitle,
+      submissionType,
+      bookingType: params.bookingType,
+      bookingSource: params.bookingSource,
+      tag: params.tag,
+      email: normalizedEmail,
+      name: params.name,
+      company: params.business,
+      phone: params.phone,
+      trade: params.trade,
+      website: params.website,
+      services: params.services,
+      monthlyCalls: params.monthlyCalls,
+      whenUnanswered: params.whenUnanswered,
+      handles: params.handles,
+      pageUrl: params.pageUrl,
+      agreedPrivacy: false,
+      consentMarketing: false,
+      consentTimestamp: nowIso,
+      policyVersion: '2026-11',
+      utmSource,
+      utmMedium,
+      utmCampaign,
+      utmContent,
+      referrer: params.referrer,
+      repeatCount: 1,
+      seen: false,
+      createdAt: nowIso,
+      lastRequestedAt: nowIso,
+    });
+  }
+
+  events.push({
+    id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
+    resourceId,
+    resourceSlug,
+    eventType: 'booking_completed',
+    visitorId: '',
+    location: params.bookingSource,
+    utmSource,
+    utmMedium,
+    utmCampaign,
+    utmContent,
+    referrer: params.referrer,
+    createdAt: nowIso,
+  });
+
+  if (events.length > 50000) {
+    events = events.slice(-50000);
+  }
+
+  const payload = JSON.stringify({ submissions, events }, null, 2);
+  try {
+    await blobPut(BLOB_LEADS_PATH, payload, {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 60,
+      contentType: 'application/json',
+    });
+    return true;
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('public store') || msg.includes('access must be')) {
+      await blobPut(BLOB_LEADS_PATH, payload, {
+        access: 'public',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        cacheControlMaxAge: 60,
+        contentType: 'application/json',
+      });
+      return true;
+    }
+    console.error('[lead] Failed to persist booking to Vercel Blob:', err);
+    return false;
+  }
+}
+
 export default async function handler(req: any, res: any) {
-  // Set cache control header
   res.setHeader('Cache-Control', 'no-store');
 
-  // 1. Method check: only POST
   if (req.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'Method not allowed' });
   }
 
-  // 2. Reject payloads larger than 20 KB (20,480 bytes)
   const contentLength = req.headers['content-length'];
   if (contentLength && parseInt(contentLength, 10) > 20480) {
     return res.status(413).json({ ok: false, error: 'Payload too large' });
@@ -128,18 +327,15 @@ export default async function handler(req: any, res: any) {
 
   const body = rawBody || {};
 
-  // 3. Origin check
   const originHeader = (req.headers['origin'] || req.headers['referer']) as string | undefined;
   if (!isAllowedOrigin(originHeader)) {
     return res.status(403).json({ ok: false, error: 'Forbidden' });
   }
 
-  // 4. Honeypot check: if non-empty string, silently return { ok: true } without sending anything
   if (typeof body.hp === 'string' && body.hp.trim().length > 0) {
     return res.status(200).json({ ok: true });
   }
 
-  // 5. Validation
   const source = typeof body.source === 'string' ? body.source.trim() : '';
   if (!['hero', 'final-cta', 'booking-page'].includes(source)) {
     return res.status(400).json({ ok: false, error: 'Invalid request' });
@@ -152,18 +348,14 @@ export default async function handler(req: any, res: any) {
   }
 
   const name = typeof body.name === 'string' ? body.name.trim() : '';
-  // Name is required for hero and booking-page; optional for final-cta
   if (source !== 'final-cta') {
     if (!name || name.length > 200) {
       return res.status(400).json({ ok: false, error: 'Invalid request' });
     }
-  } else {
-    if (name.length > 200) {
-      return res.status(400).json({ ok: false, error: 'Invalid request' });
-    }
+  } else if (name.length > 200) {
+    return res.status(400).json({ ok: false, error: 'Invalid request' });
   }
 
-  // Optional string fields: max 500 chars (services max 1000)
   const validateOptionalStr = (val: any, max: number): string | null => {
     if (val === undefined || val === null || val === '') return '';
     if (typeof val !== 'string') return null;
@@ -179,6 +371,9 @@ export default async function handler(req: any, res: any) {
   const services = validateOptionalStr(body.services, 1000);
   const monthlyCalls = validateOptionalStr(body.monthlyCalls, 500);
   const whenUnanswered = validateOptionalStr(body.whenUnanswered, 500);
+  const rawBookingType = validateOptionalStr(body.booking_type, 60);
+  const rawBookingSource = validateOptionalStr(body.booking_source, 120);
+  const rawTag = validateOptionalStr(body.tag, 120);
 
   if (
     business === null ||
@@ -187,12 +382,28 @@ export default async function handler(req: any, res: any) {
     website === null ||
     services === null ||
     monthlyCalls === null ||
-    whenUnanswered === null
+    whenUnanswered === null ||
+    rawBookingType === null ||
+    rawBookingSource === null ||
+    rawTag === null
   ) {
     return res.status(400).json({ ok: false, error: 'Invalid request' });
   }
 
-  // Optional handles array: max 12 items, each max 80 chars
+  const isFoundingPilot =
+    rawBookingType === 'founding_pilot' || rawTag === 'founding_pilot';
+  const bookingType: 'standard' | 'founding_pilot' = isFoundingPilot
+    ? 'founding_pilot'
+    : 'standard';
+  const tag = isFoundingPilot ? 'founding_pilot' : 'standard_booking';
+  const bookingSource =
+    rawBookingSource ||
+    (source === 'booking-page'
+      ? isFoundingPilot
+        ? 'founding_pilot_page'
+        : 'booking_page'
+      : source);
+
   let handles: string[] = [];
   if (body.handles !== undefined && body.handles !== null) {
     if (!Array.isArray(body.handles) || body.handles.length > 12) {
@@ -206,13 +417,11 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  // Optional pageUrl (max 300 chars)
   const pageUrl = validateOptionalStr(body.pageUrl, 300);
   if (pageUrl === null) {
     return res.status(400).json({ ok: false, error: 'Invalid request' });
   }
 
-  // Optional utm object (max 6 keys, each key and value max 100)
   let utm: Record<string, string> = {};
   if (body.utm !== undefined && body.utm !== null) {
     if (typeof body.utm !== 'object' || Array.isArray(body.utm)) {
@@ -234,7 +443,6 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  // 6. Rate limit check (5 requests per 10 minutes per IP)
   const forwarded = req.headers['x-forwarded-for'];
   const clientIp = typeof forwarded === 'string'
     ? forwarded.split(',')[0].trim()
@@ -244,27 +452,57 @@ export default async function handler(req: any, res: any) {
     return res.status(429).json({ ok: false, error: 'Too many requests' });
   }
 
-  // Check required environment variables
+  const referrer = cleanStr(req.headers['referer'] || '', 300);
+  const persisted = await persistBookingToVercelBlob({
+    bookingType,
+    bookingSource,
+    tag,
+    email,
+    name,
+    business,
+    phone,
+    trade,
+    website,
+    services,
+    monthlyCalls,
+    whenUnanswered,
+    handles,
+    pageUrl,
+    utm,
+    referrer,
+  });
+
   const botToken = process.env.TELEGRAM_BOT_TOKEN ? process.env.TELEGRAM_BOT_TOKEN.trim() : '';
   const chatId = process.env.TELEGRAM_CHAT_ID ? process.env.TELEGRAM_CHAT_ID.trim() : '';
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const emailTo = (process.env.NOTIFICATION_EMAIL_TO || '').trim();
+  const emailFrom = (process.env.NOTIFICATION_EMAIL_FROM || '').trim();
 
   if (!botToken || !chatId) {
-    console.error('Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in environment variables');
-    return res.status(500).json({
-      ok: false,
-      error: 'Telegram credentials are not configured on Vercel. Please set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Vercel Project Settings > Environment Variables, then redeploy.',
-    });
+    if (!persisted) {
+      console.error('Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in environment variables');
+      return res.status(500).json({
+        ok: false,
+        error: 'Telegram credentials are not configured on Vercel. Please set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Vercel Project Settings > Environment Variables, then redeploy.',
+      });
+    }
   }
 
-  // 7. Build Telegram HTML message
   const sourceNameMap: Record<string, string> = {
     hero: 'Hero form',
     'final-cta': 'Final CTA form',
     'booking-page': 'Booking page',
   };
 
-  const lines: string[] = ['🆕 <b>New demo request</b>'];
-  lines.push(`<b>Source:</b> ${escapeHtml(sourceNameMap[source] || source)}`);
+  const lines: string[] = [
+    isFoundingPilot
+      ? '🚀 <b>New 30-Day Founding Pilot Application</b>'
+      : '🆕 <b>New Standard Booking / Demo Request</b>',
+  ];
+  lines.push(`<b>Booking Type:</b> ${escapeHtml(bookingType)}`);
+  lines.push(`<b>Tag:</b> ${escapeHtml(tag)}`);
+  lines.push(`<b>Booking Source:</b> ${escapeHtml(bookingSource)}`);
+  lines.push(`<b>Form Location:</b> ${escapeHtml(sourceNameMap[source] || source)}`);
 
   if (name) lines.push(`<b>Name:</b> ${escapeHtml(name)}`);
   if (business) lines.push(`<b>Business:</b> ${escapeHtml(business)}`);
@@ -294,48 +532,103 @@ export default async function handler(req: any, res: any) {
     text = text.slice(0, 3900);
   }
 
-  // 8. Send with fetch to Telegram
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-  try {
-    const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    if (!tgRes.ok) {
-      let desc = 'Unknown Telegram error';
-      try {
-        const errJson = await tgRes.json();
-        desc = errJson.description || desc;
-      } catch {
-        // ignore json parse error
-      }
-      console.error(`Telegram API error status: ${tgRes.status}, description: ${desc}`);
-      return res.status(502).json({
-        ok: false,
-        error: `Could not deliver message to Telegram (${desc}). Please check bot token and chat ID.`,
+  // Send Telegram if configured
+  if (botToken && chatId) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    try {
+      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
       });
-    }
+      clearTimeout(timeoutId);
 
-    return res.status(200).json({ ok: true });
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-    console.error(`Telegram request failed: ${err?.message || 'Network error'}`);
-    return res.status(502).json({
-      ok: false,
-      error: 'Could not connect to Telegram API. Please try again.',
-    });
+      if (!tgRes.ok && !persisted) {
+        let desc = 'Unknown Telegram error';
+        try {
+          const errJson = await tgRes.json();
+          desc = errJson.description || desc;
+        } catch {
+          // ignore
+        }
+        console.error(`Telegram API error status: ${tgRes.status}, description: ${desc}`);
+        return res.status(502).json({
+          ok: false,
+          error: `Could not deliver message to Telegram (${desc}). Please check bot token and chat ID.`,
+        });
+      }
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      console.error(`Telegram request failed: ${err?.message || 'Network error'}`);
+      if (!persisted) {
+        return res.status(502).json({
+          ok: false,
+          error: 'Could not connect to Telegram API. Please try again.',
+        });
+      }
+    }
   }
+
+  // Optional Admin Email Notification via Resend
+  if (resendKey && emailTo && emailFrom) {
+    const subject = isFoundingPilot
+      ? `[Founding Pilot] New application from ${business || name || email}`
+      : `[Standard Booking] New demo request from ${business || name || email}`;
+
+    const textBody = [
+      isFoundingPilot
+        ? 'New 30-Day Founding Pilot Application on Appsian'
+        : 'New Standard Booking / Demo Request on Appsian',
+      '',
+      `Booking Type: ${bookingType}`,
+      `Tag: ${tag}`,
+      `Booking Source: ${bookingSource}`,
+      name ? `Name: ${name}` : null,
+      business ? `Business: ${business}` : null,
+      `Email: ${email}`,
+      phone ? `Phone: ${phone}` : null,
+      trade ? `Trade: ${trade}` : null,
+      website ? `Website: ${website}` : null,
+      services ? `Services: ${services}` : null,
+      monthlyCalls ? `Monthly calls: ${monthlyCalls}` : null,
+      whenUnanswered ? `When unanswered: ${whenUnanswered}` : null,
+      handles.length > 0 ? `AI should handle: ${handles.join(', ')}` : null,
+      pageUrl ? `Page URL: ${pageUrl}` : null,
+      utmEntries.length > 0 ? `UTM: ${utmEntries.map(([k, v]) => `${k}=${v}`).join(', ')}` : null,
+      `Time (UTC): ${timeUtc}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+      await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: emailFrom,
+          to: [emailTo],
+          subject,
+          text: textBody,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+    } catch (err) {
+      console.error('[lead] Resend notification failed:', err);
+    }
+  }
+
+  return res.status(200).json({ ok: true, bookingType, tag, source: bookingSource });
 }

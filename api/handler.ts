@@ -260,10 +260,21 @@ interface SubmissionRecord {
   resourceId: string;
   resourceSlug: string;
   resourceTitle: string;
+  submissionType?: 'resource' | 'standard_booking' | 'founding_pilot';
+  bookingType?: 'standard' | 'founding_pilot';
+  bookingSource?: string;
+  tag?: string;
   email: string;
   name: string;
   company: string;
   phone: string;
+  trade?: string;
+  website?: string;
+  services?: string;
+  monthlyCalls?: string;
+  whenUnanswered?: string;
+  handles?: string[];
+  pageUrl?: string;
   agreedPrivacy: boolean;
   consentMarketing: boolean;
   consentTimestamp: string;
@@ -283,8 +294,9 @@ interface ResourceEventRecord {
   id: string;
   resourceId: string;
   resourceSlug: string;
-  eventType: 'view' | 'download';
+  eventType: 'view' | 'download' | 'cta_click' | 'booking_completed';
   visitorId: string;
+  location?: string;
   utmSource: string;
   utmMedium: string;
   utmCampaign: string;
@@ -800,17 +812,67 @@ function escapeCsvCell(raw: string): string {
 
 function buildSubmissionsCsv(submissions: SubmissionRecord[]): string {
   const headers = [
-    'Lead ID', 'Resource Title', 'Resource Slug', 'Email', 'Name', 'Company', 'Phone',
-    'Repeat Requests', 'Agreed Privacy Policy', 'Marketing Consent', 'Policy Version',
-    'Consent Timestamp (UTC)', 'UTM Source', 'UTM Medium', 'UTM Campaign', 'UTM Content',
-    'Referrer', 'First Submitted At', 'Last Requested At',
+    'Lead ID',
+    'Submission Type',
+    'Booking Type',
+    'Booking Source',
+    'Tag',
+    'Resource Title',
+    'Resource Slug',
+    'Email',
+    'Name',
+    'Company',
+    'Phone',
+    'Trade',
+    'Website',
+    'Services',
+    'Monthly Calls',
+    'Missed Call Handling',
+    'Requested AI Tasks',
+    'Repeat Requests',
+    'Agreed Privacy Policy',
+    'Marketing Consent',
+    'Policy Version',
+    'Consent Timestamp (UTC)',
+    'UTM Source',
+    'UTM Medium',
+    'UTM Campaign',
+    'UTM Content',
+    'Referrer',
+    'First Submitted At',
+    'Last Requested At',
   ];
   const rows = submissions.map((s) =>
     [
-      s.id, s.resourceTitle, s.resourceSlug, s.email, s.name, s.company, s.phone,
-      String(s.repeatCount || 1), s.agreedPrivacy ? 'yes' : 'no', s.consentMarketing ? 'yes' : 'no',
-      s.policyVersion, s.consentTimestamp, s.utmSource, s.utmMedium, s.utmCampaign,
-      s.utmContent, s.referrer, s.createdAt, s.lastRequestedAt,
+      s.id,
+      s.submissionType || 'resource',
+      s.bookingType || '',
+      s.bookingSource || '',
+      s.tag || '',
+      s.resourceTitle,
+      s.resourceSlug,
+      s.email,
+      s.name,
+      s.company,
+      s.phone,
+      s.trade || '',
+      s.website || '',
+      s.services || '',
+      s.monthlyCalls || '',
+      s.whenUnanswered || '',
+      Array.isArray(s.handles) ? s.handles.join('; ') : '',
+      String(s.repeatCount || 1),
+      s.agreedPrivacy ? 'yes' : 'no',
+      s.consentMarketing ? 'yes' : 'no',
+      s.policyVersion,
+      s.consentTimestamp,
+      s.utmSource,
+      s.utmMedium,
+      s.utmCampaign,
+      s.utmContent,
+      s.referrer,
+      s.createdAt,
+      s.lastRequestedAt,
     ]
       .map(escapeCsvCell)
       .join(',')
@@ -1105,6 +1167,59 @@ export default async function handler(req: any, res: any) {
         resourceSlug: resource.slug,
         eventType: 'view',
         visitorId,
+        utmSource: cleanUtmField(body?.utmSource),
+        utmMedium: cleanUtmField(body?.utmMedium),
+        utmCampaign: cleanUtmField(body?.utmCampaign),
+        utmContent: cleanUtmField(body?.utmContent),
+        referrer: cleanUtmField(body?.referrer, 300),
+        createdAt: new Date().toISOString(),
+      });
+      if (store.events.length > 50000) store.events = store.events.slice(-50000);
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, recorded: true });
+    }
+
+    // 2b. Public Funnel Tracking (Founding Pilot views & CTA clicks): POST /api/public/track
+    if (pathname === '/api/public/track' && method === 'POST') {
+      if (isBotUserAgent(req.headers?.['user-agent'])) {
+        return sendJson(res, 200, { ok: true, ignored: 'bot' });
+      }
+      const body = await readJsonBody(req, 10240);
+      const page = String(body?.page || '').trim();
+      const eventType = String(body?.eventType || '').trim();
+      if (page !== 'founding-pilot' || (eventType !== 'view' && eventType !== 'cta_click')) {
+        return sendJson(res, 400, { ok: false, error: 'Unsupported tracking payload' });
+      }
+      const visitorId = cleanUtmField(body?.visitorId, 80);
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid visitor identifier' });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 200, { ok: true, recorded: false });
+      }
+      const store = await readLeadsStore();
+      const resourceId = '__booking_founding_pilot__';
+      const resourceSlug = 'founding-pilot';
+      if (eventType === 'view') {
+        const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+        const already = store.events.some(
+          (ev) =>
+            ev.eventType === 'view' &&
+            ev.resourceId === resourceId &&
+            ev.visitorId === visitorId &&
+            Date.parse(ev.createdAt) >= cutoffMs
+        );
+        if (already) return sendJson(res, 200, { ok: true, recorded: false });
+      }
+
+      const location = cleanUtmField(body?.location, 80);
+      store.events.push({
+        id: `ev_${crypto.randomUUID().replace(/-/g, '')}`,
+        resourceId,
+        resourceSlug,
+        eventType: eventType as 'view' | 'cta_click',
+        visitorId,
+        ...(location ? { location } : {}),
         utmSource: cleanUtmField(body?.utmSource),
         utmMedium: cleanUtmField(body?.utmMedium),
         utmCampaign: cleanUtmField(body?.utmCampaign),
@@ -1520,7 +1635,10 @@ export default async function handler(req: any, res: any) {
             s.name.toLowerCase().includes(q) ||
             s.company.toLowerCase().includes(q) ||
             s.resourceTitle.toLowerCase().includes(q) ||
-            s.utmSource.toLowerCase().includes(q)
+            s.utmSource.toLowerCase().includes(q) ||
+            (s.tag || '').toLowerCase().includes(q) ||
+            (s.bookingSource || '').toLowerCase().includes(q) ||
+            (s.trade || '').toLowerCase().includes(q)
         );
       }
       items.sort(
@@ -1588,16 +1706,23 @@ export default async function handler(req: any, res: any) {
       const globalVisitorKeys = new Set<string>();
       const globalSourceMap = new Map<string, number>();
 
+      const defaultTitleForSlug = (resourceId: string, resourceSlug: string): string => {
+        if (resourceId === '__booking_founding_pilot__') return '30-Day Founding Pilot';
+        if (resourceId === '__booking_standard__') return 'Standard Demo Booking';
+        return resourceSlug;
+      };
+
       const ensureEntry = (resourceId: string, resourceSlug: string, resourceTitle?: string) => {
         let entry = resourceMap.get(resourceId);
         if (!entry) {
           entry = {
             resourceId,
             resourceSlug,
-            resourceTitle: resourceTitle || resourceSlug,
+            resourceTitle: resourceTitle || defaultTitleForSlug(resourceId, resourceSlug),
             views: 0,
             visitorIds: new Set<string>(),
             downloads: 0,
+            ctaClicks: 0,
             submissions: 0,
             sourceCounts: new Map<string, number>(),
           };
@@ -1618,6 +1743,8 @@ export default async function handler(req: any, res: any) {
           }
         } else if (ev.eventType === 'download') {
           entry.downloads += 1;
+        } else if (ev.eventType === 'cta_click') {
+          entry.ctaClicks += 1;
         }
       }
 
@@ -1631,11 +1758,13 @@ export default async function handler(req: any, res: any) {
 
       let totalViews = 0;
       let totalDownloads = 0;
+      let totalCtaClicks = 0;
       const totalSubmissions = store.submissions.length;
       const byResource: any[] = [];
       for (const entry of resourceMap.values()) {
         totalViews += entry.views;
         totalDownloads += entry.downloads;
+        totalCtaClicks += entry.ctaClicks;
         const uniqueCount = entry.visitorIds.size;
         byResource.push({
           resourceId: entry.resourceId,
@@ -1644,6 +1773,7 @@ export default async function handler(req: any, res: any) {
           views: entry.views,
           uniqueVisitors: uniqueCount,
           downloads: entry.downloads,
+          ctaClicks: entry.ctaClicks,
           submissions: entry.submissions,
           conversionRate: uniqueCount > 0 ? Math.round((entry.submissions / uniqueCount) * 1000) / 10 : 0,
           utmSources: Array.from(entry.sourceCounts.entries() as Iterable<[string, number]>)
@@ -1663,6 +1793,7 @@ export default async function handler(req: any, res: any) {
           views: totalViews,
           uniqueVisitors: globalUnique,
           downloads: totalDownloads,
+          ctaClicks: totalCtaClicks,
           submissions: totalSubmissions,
           conversionRate: globalUnique > 0 ? Math.round((totalSubmissions / globalUnique) * 1000) / 10 : 0,
         },

@@ -44,7 +44,7 @@ service cloud.firestore {
         slug.size() >= 3 &&
         slug.size() <= 60 &&
         slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$') &&
-        !(slug in ['admin', 'api', 'login', 'new', 'book', 'privacy', 'resources', 'terms']);
+        !(slug in ['admin', 'api', 'book', 'booking', 'founding-pilot', 'login', 'new', 'privacy', 'resources', 'terms']);
     }
 
     function isValidFilesArray(data) {

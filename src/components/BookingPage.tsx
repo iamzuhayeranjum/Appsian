@@ -9,9 +9,30 @@ const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 export const BookingPage: React.FC = () => {
   const [submittedInfo, setSubmittedInfo] = useState<{ firstName: string; business: string } | null>(null);
+  const [bookingContext, setBookingContext] = useState<{
+    bookingType: 'standard' | 'founding_pilot';
+    bookingSource: string;
+  }>(() => {
+    const q = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    const isPilot = q.get('booking_type') === 'founding_pilot';
+    return {
+      bookingType: isPilot ? 'founding_pilot' : 'standard',
+      bookingSource: (q.get('source') || '').trim() || (isPilot ? 'founding_pilot_page' : 'booking_page'),
+    };
+  });
   const reduceMotion = useReducedMotion();
 
+  const isFoundingPilot = bookingContext.bookingType === 'founding_pilot';
+
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const q = new URLSearchParams(window.location.search);
+      const isPilot = q.get('booking_type') === 'founding_pilot';
+      setBookingContext({
+        bookingType: isPilot ? 'founding_pilot' : 'standard',
+        bookingSource: (q.get('source') || '').trim() || (isPilot ? 'founding_pilot_page' : 'booking_page'),
+      });
+    }
     window.scrollTo(0, 0);
   }, [submittedInfo]);
 
@@ -33,7 +54,9 @@ export const BookingPage: React.FC = () => {
             What happens after you submit
           </h3>
           <p className="text-[12.5px] text-white/80 mt-1 leading-snug">
-            We configure a working demo tailored to your company:
+            {isFoundingPilot
+              ? 'How your 30-day pilot setup moves forward:'
+              : 'We configure a working demo tailored to your company:'}
           </p>
         </div>
 
@@ -45,10 +68,14 @@ export const BookingPage: React.FC = () => {
             </div>
             <div>
               <h4 className="text-[13.5px] font-semibold text-white leading-tight">
-                We build your custom AI receptionist
+                {isFoundingPilot
+                  ? 'Discovery & usage rate confirmation'
+                  : 'We build your custom AI receptionist'}
               </h4>
               <p className="text-[12.5px] text-white/80 mt-1 leading-snug">
-                Customized for your specific trades, services, and schedule.
+                {isFoundingPilot
+                  ? 'We review your trade, FAQs, and explain exact AI & phone usage rates upfront.'
+                  : 'Customized for your specific trades, services, and schedule.'}
               </p>
             </div>
           </div>
@@ -60,10 +87,14 @@ export const BookingPage: React.FC = () => {
             </div>
             <div>
               <h4 className="text-[13.5px] font-semibold text-white leading-tight">
-                You test it with live phone calls
+                {isFoundingPilot
+                  ? 'Build, test & approve before go-live'
+                  : 'You test it with live phone calls'}
               </h4>
               <p className="text-[12.5px] text-white/80 mt-1 leading-snug">
-                Call your private demo number to test bookings and questions.
+                {isFoundingPilot
+                  ? 'You test and approve your call flow and phone routing before anything goes live.'
+                  : 'Call your private demo number to test bookings and questions.'}
               </p>
             </div>
           </div>
@@ -75,10 +106,14 @@ export const BookingPage: React.FC = () => {
             </div>
             <div>
               <h4 className="text-[13.5px] font-semibold text-white leading-tight">
-                Go live with zero disruption
+                {isFoundingPilot
+                  ? '30-day pilot starts once approved'
+                  : 'Go live with zero disruption'}
               </h4>
               <p className="text-[12.5px] text-white/80 mt-1 leading-snug">
-                Forward your calls whenever you&apos;re ready.
+                {isFoundingPilot
+                  ? '£0 setup & £0 monthly management fee. No automatic subscription afterwards.'
+                  : "Forward your calls whenever you're ready."}
               </p>
             </div>
           </div>
@@ -88,9 +123,9 @@ export const BookingPage: React.FC = () => {
         <div className="pt-3.5 border-t border-white/15 flex items-center justify-between text-[12px] text-white/85">
           <span className="flex items-center gap-1.5 font-medium">
             <span className="w-1.5 h-1.5 rounded-full bg-[#6eedc2] inline-block" />
-            Ready within 24 hours
+            {isFoundingPilot ? 'Client approval before go-live' : 'Ready within 24 hours'}
           </span>
-          <span className="text-white/70">No carrier changes required</span>
+          <span className="text-white/70">No automatic rollover</span>
         </div>
       </div>
     </div>
@@ -181,7 +216,21 @@ export const BookingPage: React.FC = () => {
                 Home
               </button>
               <ChevronRight className="w-2.5 h-2.5 text-white/60" strokeWidth={2.2} aria-hidden="true" />
-              <span className="text-white font-semibold">Free demo</span>
+              {isFoundingPilot ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/founding-pilot')}
+                    className="text-white/75 hover:text-white transition-colors cursor-pointer font-medium select-none"
+                  >
+                    30-Day Pilot
+                  </button>
+                  <ChevronRight className="w-2.5 h-2.5 text-white/60" strokeWidth={2.2} aria-hidden="true" />
+                  <span className="text-white font-semibold">Application</span>
+                </>
+              ) : (
+                <span className="text-white font-semibold">Free demo</span>
+              )}
             </div>
           </motion.div>
 
@@ -192,9 +241,9 @@ export const BookingPage: React.FC = () => {
             transition={{ duration: reduceMotion ? 0.2 : 0.6, delay: 0.21, ease: EASE }}
             className="mt-[22px] font-display font-semibold text-[clamp(36px,4.6vw,56px)] leading-[1.08] tracking-[-0.03em] text-white text-center"
           >
-            <span className="block">Get Your Free</span>
+            <span className="block">{isFoundingPilot ? 'Apply for the' : 'Get Your Free'}</span>
             <span className="block text-white mt-1">
-              AI Demo
+              {isFoundingPilot ? '30-Day Founding Pilot' : 'AI Demo'}
             </span>
           </motion.h1>
 
@@ -205,7 +254,9 @@ export const BookingPage: React.FC = () => {
             transition={{ duration: reduceMotion ? 0.2 : 0.6, delay: 0.29, ease: EASE }}
             className="mt-3.5 text-[16px] lg:text-[17px] leading-[1.55] text-white/90 font-medium max-w-[640px] px-4"
           >
-            See how Appsian answers your calls, qualifies leads, and books jobs directly into your schedule — customized for your exact trade and services.
+            {isFoundingPilot
+              ? 'Share your trade business details below so we can prepare your onboarding, confirm usage rates, and set up your AI receptionist for the 30-day pilot.'
+              : 'See how Appsian answers your calls, qualifies leads, and books jobs directly into your schedule — customized for your exact trade and services.'}
           </motion.p>
         </div>
       </section>
@@ -229,8 +280,15 @@ export const BookingPage: React.FC = () => {
             <div className="flex flex-col text-left h-full">
               {/* 1. Mint Outlined Badge */}
               <div className="self-start h-[26px] px-3 rounded-full border border-[#6eedc2] bg-white flex items-center justify-center text-[12px] font-medium text-[#0f7a5a] select-none">
-                Free Demo
+                {isFoundingPilot ? 'Founding Pilot' : 'Free Demo'}
               </div>
+
+              {/* Subtle Founding Pilot Contextual Notice */}
+              {isFoundingPilot && (
+                <div className="mt-3.5 rounded-[12px] bg-[#EEF4FF] border border-[#D4E2FF] px-3.5 py-2.5 text-[13px] font-medium text-[#1e3a8a]">
+                  You&apos;re applying for the Appsian AI Founding Pilot.
+                </div>
+              )}
 
               {/* 2. Heading */}
               <h2 className="mt-4 font-display font-semibold text-[clamp(26px,2.8vw,34px)] text-[#0b1530] tracking-[-0.025em] leading-[1.12]">
@@ -242,7 +300,9 @@ export const BookingPage: React.FC = () => {
 
               {/* 3. Helper Text */}
               <p className="mt-3 text-[14.5px] leading-[1.6] text-[#64748b] max-w-[400px]">
-                Fill in your details below and we'll prepare a working voice demo tailored to your company.
+                {isFoundingPilot
+                  ? "Fill in your details below and we'll follow up with onboarding steps and exact usage rates before setup begins."
+                  : "Fill in your details below and we'll prepare a working voice demo tailored to your company."}
               </p>
 
               {/* 4. Checklist (3 items, 18px circle icons) */}
@@ -250,19 +310,25 @@ export const BookingPage: React.FC = () => {
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-[18px] h-[18px] text-[#2563eb] shrink-0" strokeWidth={1.75} aria-hidden="true" />
                   <span className="text-[13.5px] text-[#475569] leading-[1.5]">
-                    100% free personalized demo &middot; No credit card required
+                    {isFoundingPilot
+                      ? '£0 initial setup fee · £0 monthly management fee for 30 days'
+                      : '100% free personalized demo · No credit card required'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-[18px] h-[18px] text-[#2563eb] shrink-0" strokeWidth={1.75} aria-hidden="true" />
                   <span className="text-[13.5px] text-[#475569] leading-[1.5]">
-                    Ready to test within 24 hours
+                    {isFoundingPilot
+                      ? 'Only pay actual AI processing & phone/telephony usage'
+                      : 'Ready to test within 24 hours'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-[18px] h-[18px] text-[#2563eb] shrink-0" strokeWidth={1.75} aria-hidden="true" />
                   <span className="text-[13.5px] text-[#475569] leading-[1.5]">
-                    Zero changes to your existing phone carrier
+                    {isFoundingPilot
+                      ? 'No automatic subscription after the 30-day pilot'
+                      : 'Zero changes to your existing phone carrier'}
                   </span>
                 </div>
               </div>
@@ -276,7 +342,11 @@ export const BookingPage: React.FC = () => {
             {/* RIGHT COLUMN: The Form or Success State */}
             <div className="w-full flex flex-col">
               {!submittedInfo ? (
-                <BookingForm onSuccess={(info) => setSubmittedInfo(info)} />
+                <BookingForm
+                  onSuccess={(info) => setSubmittedInfo(info)}
+                  bookingType={bookingContext.bookingType}
+                  bookingSource={bookingContext.bookingSource}
+                />
               ) : (
                 /* Success Celebration Panel */
                 <div className="py-10 px-4 flex flex-col items-center text-center">
@@ -285,11 +355,15 @@ export const BookingPage: React.FC = () => {
                   </div>
 
                   <h3 className="text-[26px] font-bold text-[#0b1530] tracking-tight">
-                    You're all set{submittedInfo.firstName ? `, ${submittedInfo.firstName}` : ''}!
+                    {isFoundingPilot
+                      ? `Pilot application received${submittedInfo.firstName ? `, ${submittedInfo.firstName}` : ''}!`
+                      : `You're all set${submittedInfo.firstName ? `, ${submittedInfo.firstName}` : ''}!`}
                   </h3>
 
                   <p className="text-[15px] text-[#475569] mt-2.5 max-w-[420px] leading-relaxed">
-                    We received your details{submittedInfo.business ? ` for ${submittedInfo.business}` : ''}. Our team is configuring your custom AI receptionist demo now.
+                    {isFoundingPilot
+                      ? `We received your 30-Day Founding Pilot details${submittedInfo.business ? ` for ${submittedInfo.business}` : ''}. We'll reach out shortly for discovery and to review exact AI and phone usage rates.`
+                      : `We received your details${submittedInfo.business ? ` for ${submittedInfo.business}` : ''}. Our team is configuring your custom AI receptionist demo now.`}
                   </p>
 
                   <div className="mt-6 p-4 rounded-[16px] bg-[#f5f8ff] border border-[#dce8ff] text-left max-w-[420px] w-full">
@@ -297,16 +371,18 @@ export const BookingPage: React.FC = () => {
                       What to expect
                     </span>
                     <p className="text-[13px] text-[#475569] mt-1 leading-relaxed">
-                      We'll email you a private demo link and phone number within 24 hours so you can test calling it yourself.
+                      {isFoundingPilot
+                        ? 'Your 30-day pilot period only starts once your AI receptionist and phone routing have been tested, approved by you, and set live.'
+                        : "We'll email you a private demo link and phone number within 24 hours so you can test calling it yourself."}
                     </p>
                   </div>
 
                   <button
                     type="button"
-                    onClick={() => navigate('/')}
+                    onClick={() => navigate(isFoundingPilot ? '/founding-pilot' : '/')}
                     className="mt-8 btn-premium btn-premium--blue btn-glitter h-[48px] px-7 rounded-[14px] text-[15px] font-semibold text-white flex items-center justify-center gap-2 cursor-pointer select-none"
                   >
-                    <span>Return to Home</span>
+                    <span>{isFoundingPilot ? 'Back to Founding Pilot' : 'Return to Home'}</span>
                     <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
