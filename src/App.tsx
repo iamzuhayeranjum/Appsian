@@ -52,7 +52,7 @@ export default function App() {
   // Initialize Lenis smooth scroll - control with app readiness
   useEffect(() => {
     if (
-      pathname === '/book' ||
+      pathname === '/booking' ||
       pathname === '/admin' ||
       pathname === '/login' ||
       pathname === '/privacy' ||
@@ -96,7 +96,7 @@ export default function App() {
   }, [appReady, pathname]);
 
   const handleOpenDemoModal = () => {
-    navigate('/book');
+    navigate('/booking');
   };
 
   const handleCloseDemoModal = () => {
@@ -104,11 +104,11 @@ export default function App() {
   };
 
   const handlePlanSelect = (_planName: string) => {
-    navigate('/book');
+    navigate('/booking');
   };
 
-  // If path is '/book', render the standalone BookingPage
-  if (pathname === '/book') {
+  // If path is '/booking', render the standalone BookingPage
+  if (pathname === '/booking') {
     return (
       <>
         <BookingPage />

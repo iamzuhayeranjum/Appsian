@@ -447,7 +447,7 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
 
           <button
             type="button"
-            onClick={() => navigate('/book')}
+            onClick={() => navigate('/booking')}
             className="h-[38px] px-4 rounded-[11px] bg-[#0A0A0A] text-white text-[13px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
           >
             Book a Free Demo

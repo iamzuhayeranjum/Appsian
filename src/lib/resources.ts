@@ -19,7 +19,7 @@ export const RESERVED_SLUGS = [
   'api',
   'login',
   'new',
-  'book',
+  'booking',
   'privacy',
   'resources',
   'terms',

@@ -986,7 +986,7 @@ export const ResultsSection: React.FC<ResultsSectionProps> = ({ onSuccessDemo })
     if (onSuccessDemo) {
       onSuccessDemo();
     } else {
-      navigate('/book');
+      navigate('/booking');
     }
   };
 

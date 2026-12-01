@@ -71,7 +71,7 @@ export const HowItWorks: React.FC = () => {
   });
 
   const handleScrollToHeroDemo = () => {
-    navigate('/book');
+    navigate('/booking');
   };
 
   // Node glass style helper

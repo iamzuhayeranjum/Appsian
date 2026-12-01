@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 /**
  * Tiny client-side router (no extra dependency).
- * navigate('/book') changes the URL without reloading the page.
+ * navigate('/booking') changes the URL without reloading the page.
  * usePathname() returns the current path so App can show the right page.
  */
 const NAVIGATE_EVENT = 'appsian:navigate';

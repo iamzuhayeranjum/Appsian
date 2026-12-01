@@ -144,7 +144,7 @@ export const Hero: React.FC<HeroProps> = () => {
       name: trimmedName,
       email: trimmedEmail,
     });
-    navigate(`/book?${params.toString()}`);
+    navigate(`/booking?${params.toString()}`);
   };
 
   return (

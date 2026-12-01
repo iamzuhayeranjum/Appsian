@@ -128,7 +128,7 @@ export const WhyAppsian: React.FC = () => {
   }, []);
 
   const handleScrollToDemoBar = () => {
-    navigate('/book');
+    navigate('/booking');
   };
 
   const getRowIcon = (name: ComparisonRowData['iconName']) => {

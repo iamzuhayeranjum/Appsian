@@ -426,7 +426,7 @@ export const GettingStarted: React.FC<GettingStartedProps> = ({ onSuccessDemo })
     if (onSuccessDemo) {
       onSuccessDemo();
     } else {
-      navigate('/book');
+      navigate('/booking');
     }
   };
 

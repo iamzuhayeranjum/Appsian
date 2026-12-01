@@ -1907,7 +1907,7 @@ export const AdminPage: React.FC = () => {
                       onChange={(e) =>
                         setForm({ ...form, secondaryCtaUrl: e.target.value })
                       }
-                      placeholder="/book or https://..."
+                      placeholder="/booking or https://..."
                       maxLength={4096}
                       className="w-full h-[38px] px-3 rounded-[10px] border border-black/10 text-[13px]"
                     />
@@ -1936,7 +1936,7 @@ export const AdminPage: React.FC = () => {
                         type="text"
                         value={form.redirectUrl}
                         onChange={(e) => setForm({ ...form, redirectUrl: e.target.value })}
-                        placeholder="https://... or /book"
+                        placeholder="https://... or /booking"
                         maxLength={4096}
                         className="w-full h-[38px] px-3 rounded-[10px] border border-black/10 text-[13px]"
                       />

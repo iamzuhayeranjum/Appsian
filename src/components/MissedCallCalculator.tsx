@@ -82,7 +82,7 @@ export const MissedCallCalculator: React.FC = () => {
 
   // Smooth scroll handler to hero demo bar
   const handleScrollToHeroDemo = () => {
-    navigate('/book');
+    navigate('/booking');
   };
 
   const handleScrollToFeatures = (e: React.MouseEvent) => {

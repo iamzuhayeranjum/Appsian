@@ -306,7 +306,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ onCtaClick, pastHero: prop
       onCtaClick();
       return;
     }
-    navigate('/book');
+    navigate('/booking');
   };
 
   // Variants for the 5 inner slots with 40ms stagger when shown, no stagger on exit
@@ -501,7 +501,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ onCtaClick, pastHero: prop
               type="button"
               onClick={() => {
                 setIsMoreOpen(false);
-                navigate('/book');
+                navigate('/booking');
               }}
               aria-label="Book a free demo"
               className="relative w-[64px] h-[64px] rounded-[20px] flex items-center justify-center overflow-hidden cursor-pointer select-none active:scale-95 transition-transform"

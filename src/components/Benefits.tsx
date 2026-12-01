@@ -190,7 +190,7 @@ export const Benefits: React.FC<BenefitsProps> = ({ onBookDemoClick }) => {
     if (onBookDemoClick) {
       onBookDemoClick();
     } else {
-      navigate('/book');
+      navigate('/booking');
     }
   };
 
