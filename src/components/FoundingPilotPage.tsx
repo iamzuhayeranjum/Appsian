@@ -509,62 +509,62 @@ export const FoundingPilotPage: React.FC = () => {
                     '0 32px 76px -28px rgba(11, 21, 48, 0.25), 0 6px 20px -10px rgba(11, 21, 48, 0.08)',
                 }}
               >
-                <div className="rounded-[22px] bg-[#0B1530] text-white p-6 sm:p-8 text-left relative overflow-hidden">
+                <div className="rounded-[22px] bg-white border border-[rgba(11,21,48,0.08)] text-[#0b1530] p-6 sm:p-8 text-left relative overflow-hidden">
                   <div
                     aria-hidden="true"
                     className="absolute inset-0 pointer-events-none"
                     style={{
                       background:
-                        'radial-gradient(85% 65% at 100% 0%, rgba(46, 134, 240, 0.28), rgba(11, 21, 48, 0) 70%)',
+                        'radial-gradient(85% 65% at 100% 0%, rgba(37, 99, 235, 0.05), rgba(255, 255, 255, 0) 70%)',
                     }}
                   />
 
                   <div className="relative z-10">
-                    <div className="flex items-baseline justify-between gap-4 pb-5 border-b border-white/12">
+                    <div className="flex items-baseline justify-between gap-4 pb-5 border-b border-[#EEF1F7]">
                       <div>
-                        <p className="text-[12px] font-semibold tracking-[0.06em] uppercase text-[#6eedc2]">
+                        <p className="text-[12px] font-semibold tracking-[0.06em] uppercase text-[#2563eb]">
                           Founding Pilot Offer
                         </p>
-                        <h2 className="mt-1 font-display font-semibold text-[22px] sm:text-[24px] tracking-[-0.02em] text-white">
+                        <h2 className="mt-1 font-display font-semibold text-[22px] sm:text-[24px] tracking-[-0.02em] text-[#0b1530]">
                           Pilot Summary at a Glance
                         </h2>
                       </div>
-                      <span className="text-[12.5px] font-medium text-white/70 tabular-nums shrink-0">
+                      <span className="text-[12.5px] font-medium text-[#64748b] tabular-nums shrink-0">
                         30 Days Live
                       </span>
                     </div>
 
-                    <dl className="divide-y divide-white/10 mt-2">
+                    <dl className="divide-y divide-[#EEF1F7] mt-2">
                       <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-white/80">Initial setup &amp; configuration</dt>
-                        <dd className="text-[16px] font-semibold text-[#6eedc2] tabular-nums shrink-0">£0</dd>
+                        <dt className="text-[14px] text-[#475569]">Initial setup &amp; configuration</dt>
+                        <dd className="text-[16px] font-bold text-[#0f7a5a] tabular-nums shrink-0">£0</dd>
                       </div>
                       <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-white/80">Monthly management fee (30 days)</dt>
-                        <dd className="text-[16px] font-semibold text-[#6eedc2] tabular-nums shrink-0">£0</dd>
+                        <dt className="text-[14px] text-[#475569]">Monthly management fee (30 days)</dt>
+                        <dd className="text-[16px] font-bold text-[#0f7a5a] tabular-nums shrink-0">£0</dd>
                       </div>
                       <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-white/80">Actual AI &amp; phone usage</dt>
-                        <dd className="text-[14px] font-medium text-white shrink-0">Paid by client</dd>
+                        <dt className="text-[14px] text-[#475569]">Actual AI &amp; phone usage</dt>
+                        <dd className="text-[14px] font-semibold text-[#0b1530] shrink-0">Paid by client</dd>
                       </div>
                       <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-white/80">Pre-launch sign-off</dt>
-                        <dd className="text-[14px] font-medium text-white shrink-0">Client approved</dd>
+                        <dt className="text-[14px] text-[#475569]">Pre-launch sign-off</dt>
+                        <dd className="text-[14px] font-semibold text-[#0b1530] shrink-0">Client approved</dd>
                       </div>
                       <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-white/80">After 30 days</dt>
-                        <dd className="text-[14px] font-medium text-white shrink-0">No auto-renewal</dd>
+                        <dt className="text-[14px] text-[#475569]">After 30 days</dt>
+                        <dd className="text-[14px] font-semibold text-[#0b1530] shrink-0">No auto-renewal</dd>
                       </div>
                     </dl>
 
-                    <div className="mt-5 pt-4 border-t border-white/12 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <p className="text-[12.5px] leading-[1.5] text-white/70">
+                    <div className="mt-5 pt-4 border-t border-[#EEF1F7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className="text-[12.5px] leading-[1.5] text-[#64748b]">
                         Exact usage rates explained &amp; agreed before going live.
                       </p>
                       <button
                         type="button"
                         onClick={() => scrollToSection('pilot-pricing')}
-                        className="text-[13px] font-semibold text-[#6eedc2] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer text-left sm:text-right"
+                        className="text-[13px] font-semibold text-[#2563eb] hover:text-[#1d4ed8] transition-colors whitespace-nowrap shrink-0 cursor-pointer text-left sm:text-right"
                       >
                         Full pricing details ↓
                       </button>
