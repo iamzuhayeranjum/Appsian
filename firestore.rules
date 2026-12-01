@@ -47,18 +47,6 @@ service cloud.firestore {
         !(slug in ['admin', 'api', 'login', 'new', 'book', 'privacy', 'resources', 'terms']);
     }
 
-    function isOptionalString(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
-    }
-
-    function isOptionalBool(data, key) {
-      return !(key in data) || data[key] is bool;
-    }
-
-    function isOptionalInt(data, key) {
-      return !(key in data) || (data[key] is int && data[key] >= 0);
-    }
-
     function isValidFilesArray(data) {
       return !('files' in data) || (
         data.files is list &&
@@ -71,7 +59,7 @@ service cloud.firestore {
             data.files[0].keys().hasOnly(['fileId', 'fileName', 'fileSize', 'mimeType']) &&
             isValidId(data.files[0].fileId) &&
             data.files[0].fileName is string && data.files[0].fileName.size() <= 255 &&
-            data.files[0].fileSize is int && data.files[0].fileSize >= 0 &&
+            data.files[0].fileSize is number && data.files[0].fileSize >= 0 &&
             data.files[0].mimeType is string && data.files[0].mimeType.size() <= 120
           )
         )
@@ -112,30 +100,30 @@ service cloud.firestore {
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         (!('publishedAt' in data) || data.publishedAt is timestamp || data.publishedAt == null) &&
-        isOptionalString(data, 'shortDescription', 500) &&
-        isOptionalString(data, 'body', 20000) &&
-        isOptionalString(data, 'category', 80) &&
-        isOptionalString(data, 'thumbnailUrl', 4096) &&
-        isOptionalString(data, 'storageFileId', 128) &&
-        isOptionalString(data, 'storageFileName', 255) &&
-        isOptionalInt(data, 'storageFileSize') &&
-        isOptionalString(data, 'storageMimeType', 120) &&
-        isOptionalString(data, 'externalUrl', 4096) &&
-        isOptionalString(data, 'ogTitle', 160) &&
-        isOptionalString(data, 'ogDescription', 500) &&
-        isOptionalString(data, 'ogImage', 4096) &&
-        isOptionalString(data, 'ctaButtonText', 80) &&
-        isOptionalString(data, 'successTitle', 160) &&
-        isOptionalString(data, 'successMessage', 600) &&
-        isOptionalString(data, 'downloadButtonText', 80) &&
-        isOptionalBool(data, 'requireName') &&
-        isOptionalBool(data, 'requireCompany') &&
-        isOptionalBool(data, 'requirePhone') &&
-        isOptionalString(data, 'dataRetentionNote', 500) &&
-        isOptionalString(data, 'secondaryCtaLabel', 120) &&
-        isOptionalString(data, 'secondaryCtaUrl', 4096) &&
-        isOptionalString(data, 'expiresAt', 40) &&
-        isOptionalString(data, 'redirectUrl', 4096) &&
+        (!('shortDescription' in data) || (data.shortDescription is string && data.shortDescription.size() <= 500)) &&
+        (!('body' in data) || (data.body is string && data.body.size() <= 20000)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
+        (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 4096)) &&
+        (!('storageFileId' in data) || (data.storageFileId is string && data.storageFileId.size() <= 128)) &&
+        (!('storageFileName' in data) || (data.storageFileName is string && data.storageFileName.size() <= 255)) &&
+        (!('storageFileSize' in data) || (data.storageFileSize is number && data.storageFileSize >= 0)) &&
+        (!('storageMimeType' in data) || (data.storageMimeType is string && data.storageMimeType.size() <= 120)) &&
+        (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 4096)) &&
+        (!('ogTitle' in data) || (data.ogTitle is string && data.ogTitle.size() <= 160)) &&
+        (!('ogDescription' in data) || (data.ogDescription is string && data.ogDescription.size() <= 500)) &&
+        (!('ogImage' in data) || (data.ogImage is string && data.ogImage.size() <= 4096)) &&
+        (!('ctaButtonText' in data) || (data.ctaButtonText is string && data.ctaButtonText.size() <= 80)) &&
+        (!('successTitle' in data) || (data.successTitle is string && data.successTitle.size() <= 160)) &&
+        (!('successMessage' in data) || (data.successMessage is string && data.successMessage.size() <= 600)) &&
+        (!('downloadButtonText' in data) || (data.downloadButtonText is string && data.downloadButtonText.size() <= 80)) &&
+        (!('requireName' in data) || data.requireName is bool) &&
+        (!('requireCompany' in data) || data.requireCompany is bool) &&
+        (!('requirePhone' in data) || data.requirePhone is bool) &&
+        (!('dataRetentionNote' in data) || (data.dataRetentionNote is string && data.dataRetentionNote.size() <= 500)) &&
+        (!('secondaryCtaLabel' in data) || (data.secondaryCtaLabel is string && data.secondaryCtaLabel.size() <= 120)) &&
+        (!('secondaryCtaUrl' in data) || (data.secondaryCtaUrl is string && data.secondaryCtaUrl.size() <= 4096)) &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 40)) &&
+        (!('redirectUrl' in data) || (data.redirectUrl is string && data.redirectUrl.size() <= 4096)) &&
         isValidFilesArray(data);
     }
 

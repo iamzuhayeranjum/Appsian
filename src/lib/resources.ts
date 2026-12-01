@@ -474,7 +474,7 @@ export async function createResource(input: ResourceInput): Promise<Resource> {
   const path = `resources/${id}`;
   const payload = {
     ...buildWritableResourcePayload(id, user.uid, input),
-    publishedAt: input.status === 'published' ? serverTimestamp() : null,
+    ...(input.status === 'published' ? { publishedAt: serverTimestamp() } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
