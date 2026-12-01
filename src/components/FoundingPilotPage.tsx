@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { track } from '@vercel/analytics';
 import {
@@ -183,6 +183,32 @@ export const FoundingPilotPage: React.FC = () => {
   const reduceMotion = useReducedMotion();
   const [openFaqId, setOpenFaqId] = useState<string | null>('pfaq-1');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        mobileMenuRef.current &&
+        !mobileMenuRef.current.contains(target) &&
+        menuButtonRef.current &&
+        !menuButtonRef.current.contains(target)
+      ) {
+        setMobileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -247,10 +273,10 @@ export const FoundingPilotPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setOpenFaqId((prev) => (prev === item.id ? null : item.id))}
-          className="w-full min-h-[70px] px-5 sm:px-6 py-4 flex items-center justify-between text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb] focus-visible:ring-inset"
+          className="w-full min-h-[60px] sm:min-h-[70px] px-4 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb] focus-visible:ring-inset"
           aria-expanded={isOpen}
         >
-          <span className="text-[15px] sm:text-[16px] font-display font-[500] text-[#0B0B0F] pr-4 leading-snug">
+          <span className="text-[14.5px] sm:text-[16px] font-display font-[500] text-[#0B0B0F] pr-3 sm:pr-4 leading-snug">
             {item.question}
           </span>
           <div className="w-7 h-7 rounded-[8px] bg-[#EEF0F2] flex items-center justify-center shrink-0 text-[#0B0B0F] transition-all duration-200">
@@ -358,11 +384,12 @@ export const FoundingPilotPage: React.FC = () => {
 
           <div className="header-mobile-controls">
             <button
+              ref={menuButtonRef}
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-expanded={mobileMenuOpen}
               aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              className="w-[38px] h-[38px] min-w-[38px] rounded-[10px] border border-[rgba(11,21,48,0.12)] bg-[#f8fafc] flex items-center justify-center cursor-pointer"
+              className="w-[40px] h-[40px] min-w-[40px] rounded-[10px] border border-[rgba(11,21,48,0.12)] bg-[#f8fafc] flex items-center justify-center cursor-pointer"
             >
               <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#0b1530" strokeWidth="2" strokeLinecap="round">
                 {mobileMenuOpen ? (
@@ -381,32 +408,35 @@ export const FoundingPilotPage: React.FC = () => {
           </div>
 
           {mobileMenuOpen && (
-            <div className="absolute right-0 top-[64px] z-50 w-[250px] bg-white rounded-[18px] shadow-[0_14px_36px_rgba(11,21,48,0.16)] p-2 border border-[rgba(11,21,48,0.08)] flex flex-col pointer-events-auto">
+            <div
+              ref={mobileMenuRef}
+              className="absolute right-0 top-[64px] z-50 w-[min(260px,calc(100vw-24px))] bg-white rounded-[18px] shadow-[0_14px_36px_rgba(11,21,48,0.16)] p-2 border border-[rgba(11,21,48,0.08)] flex flex-col pointer-events-auto"
+            >
               <button
                 type="button"
                 onClick={() => scrollToSection('why-pilot')}
-                className="text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] flex items-center text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
               >
                 Why This Pilot
               </button>
               <button
                 type="button"
                 onClick={() => scrollToSection('how-pilot-works')}
-                className="text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] flex items-center text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
               >
                 How It Works
               </button>
               <button
                 type="button"
                 onClick={() => scrollToSection('pilot-pricing')}
-                className="text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] flex items-center text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
               >
                 Pricing &amp; Usage
               </button>
               <button
                 type="button"
                 onClick={() => scrollToSection('pilot-faq')}
-                className="text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] flex items-center text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
               >
                 FAQ
               </button>
@@ -414,7 +444,7 @@ export const FoundingPilotPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleContinueToBooking('mobile_menu')}
-                className="btn-premium btn-premium--dark w-full h-[38px] px-4 rounded-[10px] text-[13.5px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                className="btn-premium btn-premium--dark w-full h-[44px] px-4 rounded-[10px] text-[13.5px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <span>Continue to Booking</span>
                 <ArrowRight className="w-3.5 h-3.5 text-white" strokeWidth={2.2} />
@@ -428,44 +458,44 @@ export const FoundingPilotPage: React.FC = () => {
           SECTION 1: OFFER LANDING HERO (Matches Hero.tsx Luminous Curtain)
          ================================================================= */}
       <section
-        className="relative z-20 w-full overflow-hidden rounded-b-[28px] md:rounded-b-[48px] pt-[108px] md:pt-[128px] pb-14 md:pb-20 px-4 sm:px-6"
+        className="relative z-20 w-full overflow-hidden rounded-b-[24px] sm:rounded-b-[28px] md:rounded-b-[48px] pt-[84px] sm:pt-[108px] md:pt-[128px] pb-12 sm:pb-14 md:pb-20 px-4 sm:px-6"
         style={{ backgroundColor: '#F5F6F8' }}
       >
         <HeroCurtainBackground flip />
 
         <div className="relative z-10 w-full max-w-[1180px] mx-auto">
-          <div className="grid grid-cols-1 lg:grid-cols-[1.12fr_0.88fr] gap-10 lg:gap-12 items-center">
+          <div className="grid grid-cols-1 lg:grid-cols-[1.12fr_0.88fr] gap-8 sm:gap-10 lg:gap-12 items-center">
             {/* LEFT: Offer Proposition + Primary CTA */}
             <motion.div
               initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: reduceMotion ? 0.2 : 0.6, ease: EASE }}
-              className="flex flex-col text-left"
+              className="flex flex-col text-left min-w-0"
             >
-              <div className="flex flex-wrap items-center gap-3 mb-5">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-4 sm:mb-5">
                 <SectionTag label="30-Day Founding Pilot" icon="appsian" />
-                <span className="text-[12.5px] font-medium text-[#475569]">
+                <span className="text-[12px] sm:text-[12.5px] font-medium text-[#475569] leading-snug">
                   UK Trades · Plumbing · Roofing · Electrical · HVAC
                 </span>
               </div>
 
-              <h1 className="font-display font-medium text-[clamp(34px,4.5vw,56px)] leading-[1.06] tracking-[-0.035em] text-[#0b1530] text-balance">
+              <h1 className="font-display font-medium text-[clamp(28px,7.8vw,40px)] sm:text-[clamp(36px,4.5vw,56px)] leading-[1.08] tracking-[-0.03em] sm:tracking-[-0.035em] text-[#0b1530] text-balance">
                 <span className="glitter-text">Try an AI Receptionist in Your Business </span>
                 <span className="glitter-blue inline-block pb-[0.06em]">for 30 Days.</span>
               </h1>
 
-              <p className="mt-5 text-[16px] sm:text-[17.5px] leading-[1.6] text-[#475569] max-w-[600px]">
+              <p className="mt-4 sm:mt-5 text-[15.5px] sm:text-[17.5px] leading-[1.6] text-[#475569] max-w-[600px]">
                 We&apos;re inviting selected trade businesses to experience how an AI receptionist can
                 answer incoming calls, capture customer enquiries, and help prevent opportunities from
                 being missed.
               </p>
 
               {/* 4 Offer Highlights */}
-              <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 max-w-[560px]">
+              <div className="mt-6 sm:mt-7 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 sm:gap-y-3 max-w-[560px]">
                 {OFFER_HIGHLIGHTS.map((highlight) => (
                   <div
                     key={highlight}
-                    className="flex items-center gap-2.5 text-[14.5px] font-medium text-[#0b1530]"
+                    className="flex items-center gap-2.5 text-[14px] sm:text-[14.5px] font-medium text-[#0b1530]"
                   >
                     <span className="w-5 h-5 rounded-[6px] bg-[#E8FAF1] border border-[#bbf7d0] text-[#0f7a5a] flex items-center justify-center shrink-0">
                       <Check className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -476,30 +506,30 @@ export const FoundingPilotPage: React.FC = () => {
               </div>
 
               {/* Single Dominant Primary CTA */}
-              <div className="mt-8 flex flex-col items-start">
+              <div className="mt-7 sm:mt-8 flex flex-col items-stretch sm:items-start w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => handleContinueToBooking('hero')}
-                  className="btn-premium btn-premium--blue btn-glitter group h-[54px] px-8 rounded-[14px] text-[15.5px] font-semibold text-white cursor-pointer select-none inline-flex items-center justify-center gap-2.5 shadow-[0_18px_38px_-14px_rgba(37,99,235,0.48)]"
+                  className="btn-premium btn-premium--blue btn-glitter group w-full sm:w-auto h-[52px] sm:h-[54px] px-6 sm:px-8 rounded-[14px] text-[15.5px] font-semibold text-white cursor-pointer select-none inline-flex items-center justify-center gap-2.5 shadow-[0_18px_38px_-14px_rgba(37,99,235,0.48)]"
                 >
                   <span>Continue to Booking</span>
                   <ArrowRight className="btn-arrow w-4 h-4 text-white" strokeWidth={2.2} />
                 </button>
-                <p className="mt-3 text-[13px] text-[#475569] font-medium">
+                <p className="mt-3 text-[13px] text-[#475569] font-medium text-center sm:text-left">
                   No commitment to continue with a paid plan after the pilot.
                 </p>
               </div>
             </motion.div>
 
-            {/* RIGHT: Clean Offer Terms Sheet (Replaces removed Incoming Call Box) */}
+            {/* RIGHT: Clean White Offer Terms Sheet */}
             <motion.div
               initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: reduceMotion ? 0.2 : 0.65, delay: 0.1, ease: EASE }}
-              className="w-full"
+              className="w-full min-w-0"
             >
               <div
-                className="rounded-[28px] p-2.5"
+                className="rounded-[22px] sm:rounded-[28px] p-1.5 sm:p-2.5"
                 style={{
                   background: 'rgba(255, 255, 255, 0.72)',
                   backdropFilter: 'blur(20px) saturate(150%)',
@@ -509,7 +539,7 @@ export const FoundingPilotPage: React.FC = () => {
                     '0 32px 76px -28px rgba(11, 21, 48, 0.25), 0 6px 20px -10px rgba(11, 21, 48, 0.08)',
                 }}
               >
-                <div className="rounded-[22px] bg-white border border-[rgba(11,21,48,0.08)] text-[#0b1530] p-6 sm:p-8 text-left relative overflow-hidden">
+                <div className="rounded-[18px] sm:rounded-[22px] bg-white border border-[rgba(11,21,48,0.08)] text-[#0b1530] p-5 sm:p-8 text-left relative overflow-hidden">
                   <div
                     aria-hidden="true"
                     className="absolute inset-0 pointer-events-none"
@@ -520,51 +550,71 @@ export const FoundingPilotPage: React.FC = () => {
                   />
 
                   <div className="relative z-10">
-                    <div className="flex items-baseline justify-between gap-4 pb-5 border-b border-[#EEF1F7]">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5 pb-4 sm:pb-5 border-b border-[#EEF1F7]">
                       <div>
-                        <p className="text-[12px] font-semibold tracking-[0.06em] uppercase text-[#2563eb]">
+                        <p className="text-[11.5px] sm:text-[12px] font-semibold tracking-[0.06em] uppercase text-[#2563eb]">
                           Founding Pilot Offer
                         </p>
-                        <h2 className="mt-1 font-display font-semibold text-[22px] sm:text-[24px] tracking-[-0.02em] text-[#0b1530]">
+                        <h2 className="mt-1 font-display font-semibold text-[20px] sm:text-[24px] tracking-[-0.02em] text-[#0b1530]">
                           Pilot Summary at a Glance
                         </h2>
                       </div>
-                      <span className="text-[12.5px] font-medium text-[#64748b] tabular-nums shrink-0">
+                      <span className="text-[12px] sm:text-[12.5px] font-medium text-[#64748b] tabular-nums shrink-0">
                         30 Days Live
                       </span>
                     </div>
 
-                    <dl className="divide-y divide-[#EEF1F7] mt-2">
-                      <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-[#475569]">Initial setup &amp; configuration</dt>
-                        <dd className="text-[16px] font-bold text-[#0f7a5a] tabular-nums shrink-0">£0</dd>
+                    <dl className="divide-y divide-[#EEF1F7] mt-1.5 sm:mt-2">
+                      <div className="py-3 sm:py-3.5 flex items-center justify-between gap-3 sm:gap-4">
+                        <dt className="text-[13.5px] sm:text-[14px] leading-snug text-[#475569] min-w-0">
+                          Initial setup &amp; configuration
+                        </dt>
+                        <dd className="text-[15.5px] sm:text-[16px] font-bold text-[#0f7a5a] tabular-nums shrink-0 text-right">
+                          £0
+                        </dd>
                       </div>
-                      <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-[#475569]">Monthly management fee (30 days)</dt>
-                        <dd className="text-[16px] font-bold text-[#0f7a5a] tabular-nums shrink-0">£0</dd>
+                      <div className="py-3 sm:py-3.5 flex items-center justify-between gap-3 sm:gap-4">
+                        <dt className="text-[13.5px] sm:text-[14px] leading-snug text-[#475569] min-w-0">
+                          Monthly management fee (30 days)
+                        </dt>
+                        <dd className="text-[15.5px] sm:text-[16px] font-bold text-[#0f7a5a] tabular-nums shrink-0 text-right">
+                          £0
+                        </dd>
                       </div>
-                      <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-[#475569]">Actual AI &amp; phone usage</dt>
-                        <dd className="text-[14px] font-semibold text-[#0b1530] shrink-0">Paid by client</dd>
+                      <div className="py-3 sm:py-3.5 flex items-center justify-between gap-3 sm:gap-4">
+                        <dt className="text-[13.5px] sm:text-[14px] leading-snug text-[#475569] min-w-0">
+                          Actual AI &amp; phone usage
+                        </dt>
+                        <dd className="text-[13.5px] sm:text-[14px] font-semibold text-[#0b1530] shrink-0 text-right">
+                          Paid by client
+                        </dd>
                       </div>
-                      <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-[#475569]">Pre-launch sign-off</dt>
-                        <dd className="text-[14px] font-semibold text-[#0b1530] shrink-0">Client approved</dd>
+                      <div className="py-3 sm:py-3.5 flex items-center justify-between gap-3 sm:gap-4">
+                        <dt className="text-[13.5px] sm:text-[14px] leading-snug text-[#475569] min-w-0">
+                          Pre-launch sign-off
+                        </dt>
+                        <dd className="text-[13.5px] sm:text-[14px] font-semibold text-[#0b1530] shrink-0 text-right">
+                          Client approved
+                        </dd>
                       </div>
-                      <div className="py-3.5 flex items-center justify-between gap-4">
-                        <dt className="text-[14px] text-[#475569]">After 30 days</dt>
-                        <dd className="text-[14px] font-semibold text-[#0b1530] shrink-0">No auto-renewal</dd>
+                      <div className="py-3 sm:py-3.5 flex items-center justify-between gap-3 sm:gap-4">
+                        <dt className="text-[13.5px] sm:text-[14px] leading-snug text-[#475569] min-w-0">
+                          After 30 days
+                        </dt>
+                        <dd className="text-[13.5px] sm:text-[14px] font-semibold text-[#0b1530] shrink-0 text-right">
+                          No auto-renewal
+                        </dd>
                       </div>
                     </dl>
 
-                    <div className="mt-5 pt-4 border-t border-[#EEF1F7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="mt-4 sm:mt-5 pt-4 border-t border-[#EEF1F7] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
                       <p className="text-[12.5px] leading-[1.5] text-[#64748b]">
                         Exact usage rates explained &amp; agreed before going live.
                       </p>
                       <button
                         type="button"
                         onClick={() => scrollToSection('pilot-pricing')}
-                        className="text-[13px] font-semibold text-[#2563eb] hover:text-[#1d4ed8] transition-colors whitespace-nowrap shrink-0 cursor-pointer text-left sm:text-right"
+                        className="min-h-[40px] sm:min-h-0 inline-flex items-center text-[13px] font-semibold text-[#2563eb] hover:text-[#1d4ed8] transition-colors whitespace-nowrap shrink-0 cursor-pointer text-left sm:text-right"
                       >
                         Full pricing details ↓
                       </button>
@@ -580,24 +630,24 @@ export const FoundingPilotPage: React.FC = () => {
       {/* =================================================================
           SECTION 2: WHY WE'RE OFFERING THIS
          ================================================================= */}
-      <section id="why-pilot" className="w-full py-16 md:py-24 px-4 sm:px-6">
+      <section id="why-pilot" className="w-full py-12 sm:py-16 md:py-24 px-4 sm:px-6">
         <div className="max-w-[1180px] mx-auto">
-          <div className="grid grid-cols-1 lg:grid-cols-[0.92fr_1.08fr] gap-10 lg:gap-14 items-start">
-            <div className="text-left lg:sticky lg:top-24">
-              <SectionTag label="Why We're Offering This" icon="sparkles" className="mb-5" />
-              <h2 className="font-display font-semibold text-[clamp(30px,3.6vw,46px)] leading-[1.08] tracking-[-0.03em] text-[#0b1530] text-balance">
+          <div className="grid grid-cols-1 lg:grid-cols-[0.92fr_1.08fr] gap-8 sm:gap-10 lg:gap-14 items-start">
+            <div className="text-left lg:sticky lg:top-24 min-w-0">
+              <SectionTag label="Why We're Offering This" icon="sparkles" className="mb-4 sm:mb-5" />
+              <h2 className="font-display font-semibold text-[clamp(26px,6.8vw,38px)] md:text-[clamp(32px,3.6vw,46px)] leading-[1.08] tracking-[-0.03em] text-[#0b1530] text-balance">
                 Experience It in Your Own Business. Not Just in a Demo.
               </h2>
-              <p className="mt-5 text-[16px] leading-[1.65] text-[#4B5563]">
+              <p className="mt-4 sm:mt-5 text-[15.5px] sm:text-[16px] leading-[1.65] text-[#4B5563]">
                 Short demos rarely show how a system performs during a busy working week. We want real
                 trade businesses to experience how an AI receptionist performs in actual day-to-day
                 operations.
               </p>
-              <p className="mt-4 text-[15.5px] leading-[1.65] text-[#4B5563]">
+              <p className="mt-3.5 sm:mt-4 text-[15px] sm:text-[15.5px] leading-[1.65] text-[#4B5563]">
                 The AI receptionist can handle calls routed to it, answer configured questions,
                 collect customer details, and capture enquiries according to the agreed setup.
               </p>
-              <div className="mt-6 p-5 rounded-[18px] bg-white border border-[rgba(11,21,48,0.08)]">
+              <div className="mt-5 sm:mt-6 p-4 sm:p-5 rounded-[18px] bg-white border border-[rgba(11,21,48,0.08)]">
                 <p className="text-[14px] leading-[1.6] text-[#5B5F68]">
                   <strong className="text-[#0b1530]">Realistic expectations:</strong> We do not
                   promise guaranteed jobs, revenue, or results. The pilot lets you test how it
@@ -606,17 +656,17 @@ export const FoundingPilotPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="bg-white rounded-[24px] border border-[rgba(11,21,48,0.08)] shadow-[0_10px_32px_-16px_rgba(11,21,48,0.08)] divide-y divide-[#EEF1F7] overflow-hidden">
+            <div className="bg-white rounded-[22px] sm:rounded-[24px] border border-[rgba(11,21,48,0.08)] shadow-[0_10px_32px_-16px_rgba(11,21,48,0.08)] divide-y divide-[#EEF1F7] overflow-hidden min-w-0">
               {WHY_OFFERING_SITUATIONS.map((item, index) => (
-                <div key={item.title} className="p-6 sm:px-7 sm:py-6 flex items-start gap-4 text-left">
-                  <span className="w-9 h-9 rounded-[10px] bg-[#EEF4FF] text-[#1d4ed8] font-display font-semibold text-[14px] tabular-nums flex items-center justify-center shrink-0 mt-0.5">
+                <div key={item.title} className="p-4 sm:px-7 sm:py-6 flex items-start gap-3.5 sm:gap-4 text-left">
+                  <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-[10px] bg-[#EEF4FF] text-[#1d4ed8] font-display font-semibold text-[13.5px] sm:text-[14px] tabular-nums flex items-center justify-center shrink-0 mt-0.5">
                     0{index + 1}
                   </span>
-                  <div>
-                    <h3 className="text-[16.5px] font-semibold text-[#0b1530] leading-snug">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-[15.5px] sm:text-[16.5px] font-semibold text-[#0b1530] leading-snug">
                       {item.title}
                     </h3>
-                    <p className="mt-1.5 text-[14.5px] leading-[1.6] text-[#5B5F68]">
+                    <p className="mt-1 sm:mt-1.5 text-[14px] sm:text-[14.5px] leading-[1.6] text-[#5B5F68]">
                       {item.description}
                     </p>
                   </div>
@@ -631,9 +681,9 @@ export const FoundingPilotPage: React.FC = () => {
           SECTION 3: HOW THE 30-DAY PILOT WORKS (White Panel matching site)
          ================================================================= */}
       <section id="how-pilot-works" className="w-full px-4 sm:px-6">
-        <div className="max-w-[1180px] mx-auto bg-white rounded-[28px] md:rounded-[40px] border border-[rgba(11,21,48,0.07)] px-6 sm:px-10 md:px-14 py-14 md:py-20 shadow-[0_12px_40px_-20px_rgba(11,21,48,0.06)]">
-          <div className="max-w-[680px] mx-auto text-center mb-12 md:mb-14">
-            <SectionTag label="Pilot Roadmap" icon="rocket" className="mb-5" />
+        <div className="max-w-[1180px] mx-auto bg-white rounded-[24px] md:rounded-[40px] border border-[rgba(11,21,48,0.07)] px-4 sm:px-10 md:px-14 py-10 sm:py-14 md:py-20 shadow-[0_12px_40px_-20px_rgba(11,21,48,0.06)]">
+          <div className="max-w-[680px] mx-auto text-center mb-8 sm:mb-12 md:mb-14">
+            <SectionTag label="Pilot Roadmap" icon="rocket" className="mb-4 sm:mb-5" />
             <Headline
               as="h2"
               theme="light"
@@ -641,35 +691,35 @@ export const FoundingPilotPage: React.FC = () => {
                 { text: 'How the 30-Day', weight: 'light' },
                 { text: 'Pilot Works', weight: 'strong' },
               ]}
-              className="text-[clamp(32px,3.8vw,48px)] tracking-[-0.03em] leading-[1.08]"
+              className="text-[clamp(28px,7vw,38px)] md:text-[clamp(34px,3.8vw,48px)] tracking-[-0.03em] leading-[1.08]"
             />
-            <p className="mt-4 text-[16px] leading-[1.6] text-[#5B5F68]">
+            <p className="mt-3.5 sm:mt-4 text-[15px] sm:text-[16px] leading-[1.6] text-[#5B5F68]">
               Four clear stages from learning your business to running live calls and reviewing your
               results after 30 days.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
             {PILOT_STEPS.map((item) => (
               <div
                 key={item.step}
-                className="rounded-[22px] bg-[#F8FAFC] border border-[#E2E8F0] p-6 sm:p-7 flex flex-col justify-between text-left"
+                className="rounded-[18px] sm:rounded-[22px] bg-[#F8FAFC] border border-[#E2E8F0] p-5 sm:p-7 flex flex-col justify-between text-left"
               >
                 <div>
-                  <div className="flex items-center justify-between gap-3 mb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-3 sm:mb-4">
                     <span className="text-[13px] font-semibold text-[#1d4ed8] tabular-nums">
                       {item.step} · Pilot Stage
                     </span>
                     {item.note && (
-                      <span className="text-[12.5px] font-medium text-[#0f7a5a]">
+                      <span className="text-[12px] sm:text-[12.5px] font-medium text-[#0f7a5a]">
                         {item.note}
                       </span>
                     )}
                   </div>
-                  <h3 className="font-display font-semibold text-[20px] sm:text-[22px] text-[#0b1530] tracking-[-0.02em] leading-tight">
+                  <h3 className="font-display font-semibold text-[18.5px] sm:text-[22px] text-[#0b1530] tracking-[-0.02em] leading-tight">
                     {item.label}
                   </h3>
-                  <p className="mt-3 text-[15px] leading-[1.65] text-[#4B5563]">
+                  <p className="mt-2.5 sm:mt-3 text-[14.5px] sm:text-[15px] leading-[1.65] text-[#4B5563]">
                     {item.description}
                   </p>
                 </div>
@@ -682,30 +732,30 @@ export const FoundingPilotPage: React.FC = () => {
       {/* =================================================================
           SECTION 4: WHAT'S INCLUDED (Offer Deliverables Checklist)
          ================================================================= */}
-      <section className="w-full py-16 md:py-24 px-4 sm:px-6">
-        <div className="max-w-[1180px] mx-auto bg-white rounded-[28px] md:rounded-[36px] border border-[rgba(11,21,48,0.08)] p-6 sm:p-10 md:p-14 shadow-[0_12px_40px_-22px_rgba(11,21,48,0.08)]">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-8 border-b border-[#EEF1F7]">
+      <section className="w-full py-12 sm:py-16 md:py-24 px-4 sm:px-6">
+        <div className="max-w-[1180px] mx-auto bg-white rounded-[24px] md:rounded-[36px] border border-[rgba(11,21,48,0.08)] p-5 sm:p-10 md:p-14 shadow-[0_12px_40px_-22px_rgba(11,21,48,0.08)]">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 sm:gap-6 pb-6 sm:pb-8 border-b border-[#EEF1F7]">
             <div className="text-left max-w-[660px]">
-              <SectionTag label="What's Included" icon="layout-grid" className="mb-5" />
-              <h2 className="font-display font-semibold text-[clamp(30px,3.6vw,44px)] leading-[1.08] tracking-[-0.03em] text-[#0b1530] text-balance">
+              <SectionTag label="What's Included" icon="layout-grid" className="mb-4 sm:mb-5" />
+              <h2 className="font-display font-semibold text-[clamp(26px,6.8vw,36px)] md:text-[clamp(32px,3.6vw,44px)] leading-[1.08] tracking-[-0.03em] text-[#0b1530] text-balance">
                 Everything You Need to Test Your AI Receptionist.
               </h2>
             </div>
-            <p className="text-[14.5px] leading-[1.6] text-[#5B5F68] max-w-[340px] text-left">
+            <p className="text-[14px] sm:text-[14.5px] leading-[1.6] text-[#5B5F68] max-w-[340px] text-left">
               Built around your actual trade services and approved before any live calls route through.
             </p>
           </div>
 
-          <div className="mt-8 grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-5 text-left">
+          <div className="mt-6 sm:mt-8 grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-3.5 sm:gap-y-5 text-left">
             {WHATS_INCLUDED_ITEMS.map((item) => (
               <div
                 key={item}
-                className="flex items-start gap-3.5 py-1.5"
+                className="flex items-start gap-3 sm:gap-3.5 py-1 sm:py-1.5"
               >
                 <span className="w-6 h-6 rounded-[8px] bg-[#EEF4FF] text-[#2563eb] flex items-center justify-center shrink-0 mt-0.5">
                   <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
                 </span>
-                <p className="text-[15.5px] font-medium leading-[1.55] text-[#0b1530]">{item}</p>
+                <p className="text-[14.5px] sm:text-[15.5px] font-medium leading-[1.55] text-[#0b1530]">{item}</p>
               </div>
             ))}
           </div>
@@ -718,7 +768,7 @@ export const FoundingPilotPage: React.FC = () => {
       <section
         id="pilot-pricing"
         data-theme="dark"
-        className="w-full bg-[#050507] text-white rounded-[28px] md:rounded-[48px] py-16 md:py-24 px-4 sm:px-6 relative overflow-hidden"
+        className="w-full bg-[#050507] text-white rounded-[24px] md:rounded-[48px] py-12 sm:py-16 md:py-24 px-4 sm:px-6 relative overflow-hidden"
       >
         <div
           aria-hidden="true"
@@ -735,25 +785,25 @@ export const FoundingPilotPage: React.FC = () => {
               label="Transparent Pricing"
               icon="badge-dollar-sign"
               variant="dark"
-              className="mb-5"
+              className="mb-4 sm:mb-5"
             />
-            <h2 className="font-display font-semibold text-[clamp(30px,3.8vw,46px)] leading-[1.08] tracking-[-0.03em] text-white text-balance">
+            <h2 className="font-display font-semibold text-[clamp(26px,6.8vw,38px)] md:text-[clamp(32px,3.8vw,46px)] leading-[1.08] tracking-[-0.03em] text-white text-balance">
               No Setup Fee. No Monthly Management Fee.
             </h2>
-            <p className="mt-4 text-[15.5px] leading-[1.6] text-white/70">
+            <p className="mt-3.5 sm:mt-4 text-[15px] sm:text-[15.5px] leading-[1.6] text-white/70">
               During the 30-day pilot, our build and management fees are £0. Here is the exact cost
               breakdown:
             </p>
           </div>
 
-          <div className="mt-9 rounded-[24px] bg-[#0B0C10] border border-white/12 overflow-hidden shadow-[0_28px_70px_-28px_rgba(0,0,0,0.85)]">
+          <div className="mt-7 sm:mt-9 rounded-[20px] sm:rounded-[24px] bg-[#0B0C10] border border-white/12 overflow-hidden shadow-[0_28px_70px_-28px_rgba(0,0,0,0.85)]">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-white/[0.03] border-b border-white/10">
-                  <th className="py-4 px-5 sm:px-7 text-[12px] font-semibold uppercase tracking-[0.06em] text-white/55">
+                  <th className="py-3.5 sm:py-4 px-4 sm:px-7 text-[11.5px] sm:text-[12px] font-semibold uppercase tracking-[0.06em] text-white/55">
                     Item
                   </th>
-                  <th className="py-4 px-5 sm:px-7 text-[12px] font-semibold uppercase tracking-[0.06em] text-white/55 text-right">
+                  <th className="py-3.5 sm:py-4 px-4 sm:px-7 text-[11.5px] sm:text-[12px] font-semibold uppercase tracking-[0.06em] text-white/55 text-right">
                     Cost
                   </th>
                 </tr>
@@ -761,11 +811,11 @@ export const FoundingPilotPage: React.FC = () => {
               <tbody className="divide-y divide-white/10">
                 {PRICING_ROWS.map((row) => (
                   <tr key={row.item}>
-                    <td className="py-4 px-5 sm:px-7 text-[15px] sm:text-[16px] font-medium text-white">
+                    <td className="py-3.5 sm:py-4 px-4 sm:px-7 text-[14px] sm:text-[16px] font-medium text-white leading-snug">
                       {row.item}
                     </td>
                     <td
-                      className={`py-4 px-5 sm:px-7 text-[15px] sm:text-[16px] text-right tabular-nums ${
+                      className={`py-3.5 sm:py-4 px-4 sm:px-7 text-[14px] sm:text-[16px] text-right tabular-nums whitespace-nowrap ${
                         row.waived ? 'font-bold text-[#6EEDC2]' : 'font-medium text-white/85'
                       }`}
                     >
@@ -776,24 +826,24 @@ export const FoundingPilotPage: React.FC = () => {
               </tbody>
             </table>
 
-            <div className="px-5 sm:px-7 py-6 bg-white/[0.02] border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
-              <p className="text-[14px] leading-[1.6] text-white/75">
+            <div className="px-4 sm:px-7 py-5 sm:py-6 bg-white/[0.02] border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4 text-left">
+              <p className="text-[13.5px] sm:text-[14px] leading-[1.6] text-white/75">
                 <strong className="text-white">Actual usage only:</strong> You only cover the actual
                 costs of AI processing and phone usage generated by your receptionist during the
                 pilot.
               </p>
-              <p className="text-[14px] leading-[1.6] text-white/75">
+              <p className="text-[13.5px] sm:text-[14px] leading-[1.6] text-white/75">
                 <strong className="text-white">Agreed before go-live:</strong> The exact applicable
                 usage rates will be explained and agreed before the system goes live.
               </p>
             </div>
           </div>
 
-          <div className="mt-9 flex flex-col items-center text-center">
+          <div className="mt-7 sm:mt-9 flex flex-col items-stretch sm:items-center text-center w-full sm:w-auto">
             <button
               type="button"
               onClick={() => handleContinueToBooking('pricing_offer')}
-              className="btn-premium btn-premium--mint btn-glitter group h-[54px] px-8 rounded-[14px] text-[15.5px] font-semibold cursor-pointer select-none inline-flex items-center justify-center gap-2.5 shadow-[0_18px_40px_-12px_rgba(110,237,194,0.4)]"
+              className="btn-premium btn-premium--mint btn-glitter group w-full sm:w-auto h-[52px] sm:h-[54px] px-6 sm:px-8 rounded-[14px] text-[15.5px] font-semibold cursor-pointer select-none inline-flex items-center justify-center gap-2.5 shadow-[0_18px_40px_-12px_rgba(110,237,194,0.4)]"
             >
               <span>Continue to Booking</span>
               <ArrowRight className="btn-arrow w-4 h-4" strokeWidth={2.2} />
@@ -808,25 +858,25 @@ export const FoundingPilotPage: React.FC = () => {
       {/* =================================================================
           SECTION 6: WHAT WE NEED FROM YOU
          ================================================================= */}
-      <section className="w-full py-16 md:py-24 px-4 sm:px-6">
-        <div className="max-w-[1180px] mx-auto grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-6 items-stretch">
-          <div className="bg-white rounded-[28px] border border-[rgba(11,21,48,0.08)] p-6 sm:p-10 text-left shadow-[0_10px_32px_-18px_rgba(11,21,48,0.08)]">
-            <SectionTag label="What We Need From You" icon="list-checks" className="mb-5" />
-            <h2 className="font-display font-semibold text-[clamp(28px,3.3vw,40px)] leading-[1.1] tracking-[-0.03em] text-[#0b1530]">
+      <section className="w-full py-12 sm:py-16 md:py-24 px-4 sm:px-6">
+        <div className="max-w-[1180px] mx-auto grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-5 sm:gap-6 items-stretch">
+          <div className="bg-white rounded-[22px] sm:rounded-[28px] border border-[rgba(11,21,48,0.08)] p-5 sm:p-10 text-left shadow-[0_10px_32px_-18px_rgba(11,21,48,0.08)]">
+            <SectionTag label="What We Need From You" icon="list-checks" className="mb-4 sm:mb-5" />
+            <h2 className="font-display font-semibold text-[clamp(26px,6.5vw,36px)] md:text-[clamp(30px,3.3vw,40px)] leading-[1.1] tracking-[-0.03em] text-[#0b1530]">
               A Few Things We Need to Get Started.
             </h2>
-            <p className="mt-3.5 text-[15.5px] leading-[1.6] text-[#5B5F68]">
+            <p className="mt-3 sm:mt-3.5 text-[15px] sm:text-[15.5px] leading-[1.6] text-[#5B5F68]">
               To configure an accurate AI receptionist around your trade business, please be ready
               to share:
             </p>
 
-            <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
+            <div className="mt-6 sm:mt-7 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3.5 sm:gap-y-4">
               {CLIENT_REQUIREMENTS.map((reqText, idx) => (
                 <div key={reqText} className="flex items-start gap-3">
                   <span className="w-7 h-7 rounded-[8px] bg-[#EEF4FF] text-[#1d4ed8] text-[12.5px] font-semibold tabular-nums flex items-center justify-center shrink-0 mt-0.5">
                     0{idx + 1}
                   </span>
-                  <p className="text-[14.5px] leading-[1.55] text-[#1e293b] font-medium">
+                  <p className="text-[14px] sm:text-[14.5px] leading-[1.55] text-[#1e293b] font-medium">
                     {reqText}
                   </p>
                 </div>
@@ -834,24 +884,24 @@ export const FoundingPilotPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-[#EEF4FF] rounded-[28px] border border-[#D4E2FF] p-6 sm:p-10 flex flex-col justify-between text-left">
+          <div className="bg-[#EEF4FF] rounded-[22px] sm:rounded-[28px] border border-[#D4E2FF] p-5 sm:p-10 flex flex-col justify-between text-left">
             <div>
-              <div className="w-11 h-11 rounded-[12px] bg-[#2563eb] text-white flex items-center justify-center mb-5">
+              <div className="w-11 h-11 rounded-[12px] bg-[#2563eb] text-white flex items-center justify-center mb-4 sm:mb-5">
                 <FileCheck2 className="w-5 h-5 stroke-[2]" />
               </div>
               <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#1d4ed8]">
                 Pre-Launch Control
               </p>
-              <h3 className="mt-2 font-display font-semibold text-[24px] sm:text-[28px] leading-[1.15] tracking-[-0.025em] text-[#0b1530]">
+              <h3 className="mt-2 font-display font-semibold text-[22px] sm:text-[28px] leading-[1.15] tracking-[-0.025em] text-[#0b1530]">
                 You Approve Before Anything Goes Live.
               </h3>
-              <p className="mt-4 text-[15px] leading-[1.65] text-[#334155]">
+              <p className="mt-3.5 sm:mt-4 text-[14.5px] sm:text-[15px] leading-[1.65] text-[#334155]">
                 Before your AI receptionist starts answering customer calls, we test the setup with
                 you and ask you to approve both the call flow and phone routing.
               </p>
             </div>
 
-            <div className="mt-6 pt-5 border-t border-[#D4E2FF] text-[14px] leading-[1.6] text-[#1e3a8a]">
+            <div className="mt-5 sm:mt-6 pt-4 sm:pt-5 border-t border-[#D4E2FF] text-[13.5px] sm:text-[14px] leading-[1.6] text-[#1e3a8a]">
               No live calls are routed without your explicit approval, and the 30-day pilot clock only
               begins once you confirm go-live.
             </div>
@@ -862,27 +912,27 @@ export const FoundingPilotPage: React.FC = () => {
       {/* =================================================================
           SECTIONS 7 & 8: AFTER 30 DAYS + WHAT WE ASK IN RETURN
          ================================================================= */}
-      <section className="w-full px-4 sm:px-6 pb-16 md:pb-24">
-        <div className="max-w-[1180px] mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+      <section className="w-full px-4 sm:px-6 pb-12 sm:pb-16 md:pb-24">
+        <div className="max-w-[1180px] mx-auto grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6 items-stretch">
           {/* Section 7: What Happens After 30 Days? */}
-          <div className="bg-white rounded-[28px] border border-[rgba(11,21,48,0.08)] p-7 sm:p-10 flex flex-col justify-between text-left shadow-[0_10px_34px_-18px_rgba(11,21,48,0.08)]">
+          <div className="bg-white rounded-[22px] sm:rounded-[28px] border border-[rgba(11,21,48,0.08)] p-5 sm:p-8 md:p-10 flex flex-col justify-between text-left shadow-[0_10px_34px_-18px_rgba(11,21,48,0.08)]">
             <div>
-              <div className="w-11 h-11 rounded-[12px] bg-[#EEF4FF] text-[#2563eb] flex items-center justify-center mb-5">
+              <div className="w-11 h-11 rounded-[12px] bg-[#EEF4FF] text-[#2563eb] flex items-center justify-center mb-4 sm:mb-5">
                 <ShieldCheck className="w-5 h-5 stroke-[2]" />
               </div>
               <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#2563eb]">
                 What Happens After 30 Days?
               </p>
-              <h2 className="mt-2 font-display font-semibold text-[clamp(26px,2.8vw,34px)] leading-[1.12] tracking-[-0.025em] text-[#0b1530]">
+              <h2 className="mt-2 font-display font-semibold text-[clamp(24px,6vw,32px)] md:text-[clamp(26px,2.8vw,34px)] leading-[1.12] tracking-[-0.025em] text-[#0b1530]">
                 No Automatic Subscription. You Decide.
               </h2>
-              <p className="mt-4 text-[15.5px] leading-[1.65] text-[#4B5563]">
+              <p className="mt-3.5 sm:mt-4 text-[15px] sm:text-[15.5px] leading-[1.65] text-[#4B5563]">
                 When your 30-day pilot ends, there is no automatic rollover, auto-renewal, or
                 hidden commitment. We review your results together first.
               </p>
             </div>
 
-            <div className="mt-6 pt-5 border-t border-[#EEF1F7] space-y-2.5 text-[14.5px] text-[#334155]">
+            <div className="mt-5 sm:mt-6 pt-4 sm:pt-5 border-t border-[#EEF1F7] space-y-2.5 text-[14px] sm:text-[14.5px] text-[#334155]">
               <div className="flex items-start gap-2.5">
                 <Check className="w-4 h-4 text-[#2563eb] shrink-0 mt-1" strokeWidth={2.4} />
                 <span>
@@ -902,7 +952,7 @@ export const FoundingPilotPage: React.FC = () => {
           </div>
 
           {/* Section 8: What We Ask in Return */}
-          <div className="bg-[#0b1530] text-white rounded-[28px] p-7 sm:p-10 flex flex-col justify-between text-left relative overflow-hidden shadow-[0_18px_46px_-22px_rgba(11,21,48,0.45)]">
+          <div className="bg-[#0b1530] text-white rounded-[22px] sm:rounded-[28px] p-5 sm:p-8 md:p-10 flex flex-col justify-between text-left relative overflow-hidden shadow-[0_18px_46px_-22px_rgba(11,21,48,0.45)]">
             <div
               aria-hidden="true"
               className="absolute inset-0 pointer-events-none"
@@ -912,26 +962,26 @@ export const FoundingPilotPage: React.FC = () => {
               }}
             />
             <div className="relative z-10">
-              <div className="w-11 h-11 rounded-[12px] bg-white/10 border border-white/15 text-[#6eedc2] flex items-center justify-center mb-5">
+              <div className="w-11 h-11 rounded-[12px] bg-white/10 border border-white/15 text-[#6eedc2] flex items-center justify-center mb-4 sm:mb-5">
                 <Video className="w-5 h-5 stroke-[2]" />
               </div>
               <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#6eedc2]">
                 What We Ask in Return
               </p>
-              <h2 className="mt-2 font-display font-semibold text-[clamp(26px,2.8vw,34px)] leading-[1.12] tracking-[-0.025em] text-white">
+              <h2 className="mt-2 font-display font-semibold text-[clamp(24px,6vw,32px)] md:text-[clamp(26px,2.8vw,34px)] leading-[1.12] tracking-[-0.025em] text-white">
                 A Fair Exchange.
               </h2>
-              <p className="mt-4 text-[15.5px] leading-[1.65] text-white/85">
+              <p className="mt-3.5 sm:mt-4 text-[15px] sm:text-[15.5px] leading-[1.65] text-white/85">
                 Because we waive both our initial setup fee and monthly management fee during the
                 30-day pilot, we ask for one straightforward thing in return.
               </p>
-              <p className="mt-3 text-[15.5px] leading-[1.65] text-white/85">
+              <p className="mt-3 text-[15px] sm:text-[15.5px] leading-[1.65] text-white/85">
                 If you have a genuine positive experience with how the AI receptionist performed for
                 your business, we ask you to record a short, honest video testimonial.
               </p>
             </div>
 
-            <div className="relative z-10 mt-6 pt-5 border-t border-white/15 text-[13.5px] text-white/75">
+            <div className="relative z-10 mt-5 sm:mt-6 pt-4 sm:pt-5 border-t border-white/15 text-[13.5px] text-white/75">
               Genuine feedback from real UK trade owners — only requested if you are pleased with the
               service.
             </div>
@@ -942,10 +992,10 @@ export const FoundingPilotPage: React.FC = () => {
       {/* =================================================================
           SECTION 9: FAQ (Matches FaqSection layout)
          ================================================================= */}
-      <section id="pilot-faq" className="w-full pb-16 md:pb-24 px-4 sm:px-6">
+      <section id="pilot-faq" className="w-full pb-12 sm:pb-16 md:pb-24 px-4 sm:px-6">
         <div className="max-w-[1180px] mx-auto">
-          <div className="max-w-[680px] mx-auto text-center mb-12">
-            <SectionTag label="Pilot FAQ" icon="circle-help" className="mb-5" />
+          <div className="max-w-[680px] mx-auto text-center mb-8 sm:mb-12">
+            <SectionTag label="Pilot FAQ" icon="circle-help" className="mb-4 sm:mb-5" />
             <Headline
               as="h2"
               theme="light"
@@ -953,15 +1003,15 @@ export const FoundingPilotPage: React.FC = () => {
                 { text: 'Questions About', weight: 'light' },
                 { text: 'the 30-Day Pilot', weight: 'strong' },
               ]}
-              className="text-[clamp(32px,3.8vw,46px)] tracking-[-0.03em] leading-[1.08]"
+              className="text-[clamp(28px,6.8vw,38px)] md:text-[clamp(32px,3.8vw,46px)] tracking-[-0.03em] leading-[1.08]"
             />
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
-            <div className="flex flex-col gap-3.5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-3.5 items-start">
+            <div className="flex flex-col gap-3 sm:gap-3.5">
               {PILOT_FAQS_LEFT.map((item) => renderFaqRow(item))}
             </div>
-            <div className="flex flex-col gap-3.5">
+            <div className="flex flex-col gap-3 sm:gap-3.5">
               {PILOT_FAQS_RIGHT.map((item) => renderFaqRow(item))}
             </div>
           </div>
@@ -973,7 +1023,7 @@ export const FoundingPilotPage: React.FC = () => {
          ================================================================= */}
       <section
         data-theme="dark"
-        className="relative w-full bg-[#000000] overflow-hidden py-20 md:py-28 px-4 sm:px-6 flex flex-col items-center justify-center text-center text-white"
+        className="relative w-full bg-[#000000] overflow-hidden py-14 sm:py-20 md:py-28 px-4 sm:px-6 flex flex-col items-center justify-center text-center text-white"
       >
         <div
           className="absolute inset-0 pointer-events-none z-0"
@@ -1015,8 +1065,8 @@ export const FoundingPilotPage: React.FC = () => {
           style={{ background: 'linear-gradient(180deg, transparent 0%, #050608 100%)' }}
         />
 
-        <div className="relative z-10 max-w-[700px] mx-auto flex flex-col items-center">
-          <SectionTag label="30-Day Founding Pilot" icon="sparkles" variant="dark" className="mb-6" />
+        <div className="relative z-10 w-full max-w-[700px] mx-auto flex flex-col items-center">
+          <SectionTag label="30-Day Founding Pilot" icon="sparkles" variant="dark" className="mb-5 sm:mb-6" />
           <Headline
             as="h2"
             theme="dark"
@@ -1024,9 +1074,9 @@ export const FoundingPilotPage: React.FC = () => {
               { text: 'Test It in Your Business.', weight: 'light' },
               { text: 'Zero Setup Fee.', weight: 'strong' },
             ]}
-            className="text-[clamp(32px,4vw,50px)] tracking-tight leading-[1.1]"
+            className="text-[clamp(28px,7vw,40px)] md:text-[clamp(34px,4vw,50px)] tracking-tight leading-[1.1]"
           />
-          <p className="mt-4 text-[16px] leading-[1.6] text-white/70 max-w-[560px]">
+          <p className="mt-3.5 sm:mt-4 text-[15px] sm:text-[16px] leading-[1.6] text-white/70 max-w-[560px]">
             Continue to the booking form to apply for the 30-day pilot. We&apos;ll explain exact
             usage rates and review your call flow with you before anything goes live.
           </p>
@@ -1034,7 +1084,7 @@ export const FoundingPilotPage: React.FC = () => {
           <button
             type="button"
             onClick={() => handleContinueToBooking('bottom_cta')}
-            className="mt-8 btn-premium btn-premium--mint btn-glitter group h-[54px] px-8 rounded-[14px] text-[15.5px] font-semibold cursor-pointer select-none inline-flex items-center justify-center gap-2.5 shadow-[0_18px_40px_-12px_rgba(110,237,194,0.45)]"
+            className="mt-7 sm:mt-8 btn-premium btn-premium--mint btn-glitter group w-full sm:w-auto h-[52px] sm:h-[54px] px-6 sm:px-8 rounded-[14px] text-[15.5px] font-semibold cursor-pointer select-none inline-flex items-center justify-center gap-2.5 shadow-[0_18px_40px_-12px_rgba(110,237,194,0.45)]"
           >
             <span>Continue to Booking</span>
             <ArrowRight className="btn-arrow w-4 h-4" strokeWidth={2.2} />
