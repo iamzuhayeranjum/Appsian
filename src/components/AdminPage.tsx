@@ -1456,11 +1456,15 @@ export const AdminPage: React.FC = () => {
                     <textarea
                       value={form.body}
                       onChange={(e) => setForm({ ...form, body: e.target.value })}
-                      rows={5}
+                      rows={7}
                       maxLength={20000}
-                      placeholder="Bullet points or detailed overview of what the visitor gets when downloading."
+                      placeholder="Supports Markdown (## Headings, **bold**, - bullet points, [links](https://...))."
                       className="w-full p-3.5 rounded-[11px] border border-black/10 text-[14px] text-[#111827] focus:outline-none focus:border-[#3555F0]"
                     />
+                    <p className="mt-1 text-[11.5px] text-[#6B7280]">
+                      Supports Markdown formatting: headings (##, ###), **bold**, *italic*, - bullet
+                      lists, and [links](url).
+                    </p>
                   </div>
 
                   <div>

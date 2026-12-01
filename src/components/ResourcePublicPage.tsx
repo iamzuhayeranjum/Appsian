@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { AppsianIcon } from './AppsianLogo';
+import { MarkdownContent } from './MarkdownContent';
 import { navigate } from '../lib/navigate';
 
 interface PublicResourceData {
@@ -531,12 +532,16 @@ export const ResourcePublicPage: React.FC<{ slug: string }> = ({ slug }) => {
 
               {resource.body && (
                 <div className="bg-white rounded-[24px] p-6 sm:p-8 border border-black/[0.06] shadow-[0_4px_18px_rgba(15,23,42,0.03)]">
-                  <h2 className="text-[16px] font-semibold text-[#111827] mb-3">
-                    What&apos;s inside
-                  </h2>
-                  <div className="text-[15px] text-[#374151] leading-[1.7] whitespace-pre-line">
-                    {resource.body}
-                  </div>
+                  {resource.body.trimStart().startsWith('#') ? (
+                    <p className="text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[#6B7280] mb-4 pb-3 border-b border-black/[0.05]">
+                      What&apos;s inside
+                    </p>
+                  ) : (
+                    <h2 className="text-[17px] font-semibold text-[#111827] mb-3.5">
+                      What&apos;s inside
+                    </h2>
+                  )}
+                  <MarkdownContent content={resource.body} />
                 </div>
               )}
             </div>
