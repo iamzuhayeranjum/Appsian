@@ -275,6 +275,14 @@ interface SubmissionRecord {
   whenUnanswered?: string;
   handles?: string[];
   pageUrl?: string;
+  referralCodeUsed?: string;
+  referredByParticipantId?: string;
+  referredBySubmissionId?: string;
+  referredByBusiness?: string;
+  referralId?: string;
+  referralSource?: string;
+  pilotEligibility?: 'eligible_1_month' | 'standard_pilot' | 'pending_review' | 'ineligible';
+  referralAttributionNote?: string;
   agreedPrivacy: boolean;
   consentMarketing: boolean;
   consentTimestamp: string;
@@ -288,6 +296,104 @@ interface SubmissionRecord {
   seen: boolean;
   createdAt: string;
   lastRequestedAt: string;
+}
+
+type ReferralStatus = 'pending' | 'approved' | 'onboarding' | 'active' | 'successful' | 'rejected';
+type ParticipantStatus = 'approved' | 'onboarding' | 'active' | 'completed' | 'rejected';
+
+interface PilotParticipantRecord {
+  id: string;
+  submissionId: string;
+  businessName: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  trade: string;
+  website?: string;
+  status: ParticipantStatus;
+  referralCode: string;
+  referralCodeActive: boolean;
+  portalToken: string;
+  basePilotDays: number;
+  pilotStartDate: string | null;
+  basePilotEndDate: string | null;
+  pilotEndDate: string | null;
+  successfulReferralsCount: number;
+  earnedExtensionMonths: number;
+  earnedExtensionDays: number;
+  isReferredParticipant: boolean;
+  referredByParticipantId?: string;
+  referredByCode?: string;
+  approvedAt: string;
+  activatedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface ReferralRecord {
+  id: string;
+  referralCode: string;
+  referrerParticipantId: string;
+  referrerSubmissionId: string;
+  referrerBusinessName: string;
+  referrerContactName: string;
+  referrerEmail: string;
+  referrerPhone: string;
+  referredSubmissionId: string;
+  referredParticipantId: string | null;
+  referredBusinessName: string;
+  referredContactName: string;
+  referredEmail: string;
+  referredPhone: string;
+  referredTrade: string;
+  referralSource: string;
+  status: ReferralStatus;
+  pilotEligibility: 'eligible_1_month' | 'pending_review' | 'ineligible';
+  referredPilotStartDate: string | null;
+  referredPilotEndDate: string | null;
+  applicationDate: string;
+  approvedAt: string | null;
+  onboardingAt: string | null;
+  pilotActivationDate: string | null;
+  successfulReferralDate: string | null;
+  rejectedAt: string | null;
+  rejectionReason: string;
+  rewardCredited: boolean;
+  rewardTransactionId: string | null;
+  additionalPilotMonthsGranted: number;
+  additionalPilotDaysGranted: number;
+  abuseFlags: string[];
+  adminNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface RewardTransactionRecord {
+  id: string;
+  referralId: string;
+  referrerParticipantId: string;
+  referrerBusinessName: string;
+  referredBusinessName: string;
+  type: 'credit' | 'revoke';
+  monthsDelta: number;
+  daysDelta: number;
+  previousEndDate: string | null;
+  newEndDate: string | null;
+  reason: string;
+  performedBy: string;
+  idempotencyKey: string;
+  createdAt: string;
+}
+
+interface ReferralAuditRecord {
+  id: string;
+  action: string;
+  referralId?: string;
+  participantId?: string;
+  actorEmail: string;
+  summary: string;
+  details?: Record<string, any>;
+  createdAt: string;
 }
 
 interface ResourceEventRecord {
@@ -308,6 +414,10 @@ interface ResourceEventRecord {
 interface LeadsStoreData {
   submissions: SubmissionRecord[];
   events: ResourceEventRecord[];
+  pilotParticipants: PilotParticipantRecord[];
+  referrals: ReferralRecord[];
+  rewardTransactions: RewardTransactionRecord[];
+  referralAuditLog: ReferralAuditRecord[];
 }
 
 async function readStreamToBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
@@ -452,6 +562,10 @@ async function readLeadsStore(): Promise<LeadsStoreData> {
   return {
     submissions: Array.isArray(data?.submissions) ? data.submissions : [],
     events: Array.isArray(data?.events) ? data.events : [],
+    pilotParticipants: Array.isArray(data?.pilotParticipants) ? data.pilotParticipants : [],
+    referrals: Array.isArray(data?.referrals) ? data.referrals : [],
+    rewardTransactions: Array.isArray(data?.rewardTransactions) ? data.rewardTransactions : [],
+    referralAuditLog: Array.isArray(data?.referralAuditLog) ? data.referralAuditLog : [],
   };
 }
 
@@ -817,6 +931,10 @@ function buildSubmissionsCsv(submissions: SubmissionRecord[]): string {
     'Booking Type',
     'Booking Source',
     'Tag',
+    'Referral Code Used',
+    'Referred By Business',
+    'Pilot Eligibility',
+    'Referral Attribution Note',
     'Resource Title',
     'Resource Slug',
     'Email',
@@ -849,6 +967,10 @@ function buildSubmissionsCsv(submissions: SubmissionRecord[]): string {
       s.bookingType || '',
       s.bookingSource || '',
       s.tag || '',
+      s.referralCodeUsed || '',
+      s.referredByBusiness || '',
+      s.pilotEligibility || '',
+      s.referralAttributionNote || '',
       s.resourceTitle,
       s.resourceSlug,
       s.email,
@@ -972,6 +1094,242 @@ async function sendResourceLeadNotifications(submission: SubmissionRecord, isRep
       console.error('[notify] Resend error:', err);
     }
   }
+}
+
+// ---------- Founding Pilot Referral Helpers (Vercel Serverless Parity) ----------
+const REFERRAL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function normalizeReferralCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+}
+
+function isValidReferralCodeFormat(code: string): boolean {
+  return /^[A-Z0-9]{6,12}$/.test(code);
+}
+
+function generateUniqueReferralCode(existingCodes: Set<string>): string {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += REFERRAL_ALPHABET[crypto.randomInt(0, REFERRAL_ALPHABET.length)];
+    }
+    if (!existingCodes.has(code)) return code;
+  }
+  return `FP${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+function generatePortalToken(): string {
+  return `pt_${crypto.randomBytes(16).toString('hex')}`;
+}
+
+function toUtcDateString(date: Date = new Date()): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function parseUtcDateString(dateStr: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr || '').trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return dt;
+}
+
+function addCalendarDays(dateStr: string, days: number): string {
+  const parsed = parseUtcDateString(dateStr);
+  if (!parsed) {
+    const fallback = new Date();
+    fallback.setUTCDate(fallback.getUTCDate() + days);
+    return toUtcDateString(fallback);
+  }
+  return toUtcDateString(new Date(parsed.getTime() + days * 24 * 60 * 60 * 1000));
+}
+
+function appendAudit(store: LeadsStoreData, entry: Omit<ReferralAuditRecord, 'id' | 'createdAt'>): void {
+  store.referralAuditLog.unshift({
+    id: `aud_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+    ...entry,
+    createdAt: new Date().toISOString(),
+  });
+  if (store.referralAuditLog.length > 5000) {
+    store.referralAuditLog = store.referralAuditLog.slice(0, 5000);
+  }
+}
+
+function createParticipantFromSubmission(
+  store: LeadsStoreData,
+  sub: SubmissionRecord,
+  options: {
+    status: ParticipantStatus;
+    startDate?: string | null;
+    isReferred?: boolean;
+    referredByParticipantId?: string;
+    referredByCode?: string;
+  }
+): PilotParticipantRecord {
+  const existingCodes = new Set(store.pilotParticipants.map((p) => p.referralCode));
+  const nowIso = new Date().toISOString();
+  const startDate =
+    options.status === 'active'
+      ? options.startDate && parseUtcDateString(options.startDate)
+        ? options.startDate
+        : toUtcDateString()
+      : null;
+  const baseEndDate = startDate ? addCalendarDays(startDate, 29) : null;
+
+  const participant: PilotParticipantRecord = {
+    id: `pp_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+    submissionId: sub.id,
+    businessName: sub.company || sub.name || sub.email,
+    contactName: sub.name || '',
+    email: sub.email,
+    phone: sub.phone || '',
+    trade: sub.trade || '',
+    website: sub.website || '',
+    status: options.status,
+    referralCode: generateUniqueReferralCode(existingCodes),
+    referralCodeActive: options.status !== 'rejected',
+    portalToken: generatePortalToken(),
+    basePilotDays: 30,
+    pilotStartDate: startDate,
+    basePilotEndDate: baseEndDate,
+    pilotEndDate: baseEndDate,
+    successfulReferralsCount: 0,
+    earnedExtensionMonths: 0,
+    earnedExtensionDays: 0,
+    isReferredParticipant: Boolean(options.isReferred),
+    ...(options.referredByParticipantId ? { referredByParticipantId: options.referredByParticipantId } : {}),
+    ...(options.referredByCode ? { referredByCode: options.referredByCode } : {}),
+    approvedAt: nowIso,
+    activatedAt: options.status === 'active' ? nowIso : null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.pilotParticipants.unshift(participant);
+  return participant;
+}
+
+async function sendTelegramNotice(lines: string[]): Promise<void> {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!botToken || !chatId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: lines.join('\n').slice(0, 3900),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+    });
+  } catch (err) {
+    console.error('[notify] Telegram referral error:', err);
+  }
+}
+
+async function sendResendEmail(params: { to: string[]; subject: string; text: string }): Promise<void> {
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const emailFrom = (process.env.NOTIFICATION_EMAIL_FROM || '').trim();
+  if (!resendKey || !emailFrom || params.to.length === 0) return;
+  try {
+    await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ from: emailFrom, to: params.to, subject: params.subject, text: params.text }),
+    });
+  } catch (err) {
+    console.error('[notify] Resend referral email error:', err);
+  }
+}
+
+async function notifyParticipantOnboarding(
+  participant: PilotParticipantRecord,
+  isReferred: boolean,
+  originOverride?: string
+): Promise<void> {
+  const baseUrl = (originOverride || process.env.APP_URL || 'https://appsianai.digital').replace(/\/$/, '');
+  const referralUrl = `${baseUrl}/founding-pilot?ref=${encodeURIComponent(participant.referralCode)}`;
+  const portalUrl = `${baseUrl}/founding-pilot/portal?token=${encodeURIComponent(participant.portalToken)}`;
+
+  await sendTelegramNotice([
+    isReferred ? '✅ <b>Referred Pilot Business Approved</b>' : '✅ <b>Founding Pilot Participant Approved</b>',
+    `<b>Business:</b> ${escapeTelegramHtml(participant.businessName)}`,
+    `<b>Contact:</b> ${escapeTelegramHtml(participant.contactName)} (${escapeTelegramHtml(participant.email)})`,
+    `<b>Personal Referral Code:</b> <code>${escapeTelegramHtml(participant.referralCode)}</code>`,
+    `<b>Referral Link:</b> ${escapeTelegramHtml(referralUrl)}`,
+    `<b>Client Portal Link:</b> ${escapeTelegramHtml(portalUrl)}`,
+  ]);
+
+  await sendResendEmail({
+    to: [participant.email],
+    subject: 'Your Appsian AI Founding Pilot Onboarding & Personal Referral Link',
+    text: [
+      `Hi ${participant.contactName || 'there'},`,
+      '',
+      `Your Founding Pilot application for ${participant.businessName} has been approved!`,
+      '',
+      'Your Founding Pilot includes 1 month (30 days) of access with €0 initial setup fee and €0 monthly management fee (actual AI processing and phone/telephony usage costs remain payable and will be confirmed with you before going live).',
+      '',
+      '--- Your Personal Referral Link ---',
+      referralUrl,
+      '',
+      '--- Track Your Pilot & Referral Progress ---',
+      portalUrl,
+      '',
+      'Best regards,',
+      'Appsian AI Team',
+    ].join('\n'),
+  });
+}
+
+async function notifyReferralSuccessfulReward(
+  referrer: PilotParticipantRecord,
+  referredBusinessName: string,
+  originOverride?: string
+): Promise<void> {
+  const baseUrl = (originOverride || process.env.APP_URL || 'https://appsianai.digital').replace(/\/$/, '');
+  const referralUrl = `${baseUrl}/founding-pilot?ref=${encodeURIComponent(referrer.referralCode)}`;
+  const portalUrl = `${baseUrl}/founding-pilot/portal?token=${encodeURIComponent(referrer.portalToken)}`;
+
+  await sendTelegramNotice([
+    '🎉 <b>Successful Referral Reward Credited (+1 Month)</b>',
+    `<b>Referrer:</b> ${escapeTelegramHtml(referrer.businessName)} (${escapeTelegramHtml(referrer.email)})`,
+    `<b>Referred Business Live:</b> ${escapeTelegramHtml(referredBusinessName)}`,
+    `<b>Successful Referrals:</b> ${referrer.successfulReferralsCount}`,
+    `<b>Total Extension Earned:</b> +${referrer.earnedExtensionMonths} month(s) (+${referrer.earnedExtensionDays} days)`,
+    `<b>Updated Pilot End Date:</b> ${escapeTelegramHtml(referrer.pilotEndDate || 'Starts once pilot activates')}`,
+  ]);
+
+  await sendResendEmail({
+    to: [referrer.email],
+    subject: 'You earned +1 extra month of Appsian AI Founding Pilot access!',
+    text: [
+      `Hi ${referrer.contactName || 'there'},`,
+      '',
+      `Great news — ${referredBusinessName} has gone live on the Appsian AI Founding Pilot!`,
+      'You have been credited with +1 additional month (+30 days) of pilot access.',
+      '',
+      `Successful referrals: ${referrer.successfulReferralsCount}`,
+      `Total additional months earned: +${referrer.earnedExtensionMonths} month(s) (+${referrer.earnedExtensionDays} days)`,
+      `Updated pilot end date: ${referrer.pilotEndDate || 'Will apply from pilot launch date'}`,
+      '',
+      `Your Referral Link: ${referralUrl}`,
+      `View Your Referral Progress: ${portalUrl}`,
+    ].join('\n'),
+  });
 }
 
 // ---------- HTML Template & OG Meta Injection ----------
@@ -1230,6 +1588,73 @@ export default async function handler(req: any, res: any) {
       if (store.events.length > 50000) store.events = store.events.slice(-50000);
       await writeLeadsStore(store);
       return sendJson(res, 200, { ok: true, recorded: true });
+    }
+
+    // 2c. Public Referral Validation (Zero PII): GET /api/public/referral/validate
+    if (pathname === '/api/public/referral/validate' && method === 'GET') {
+      const code = normalizeReferralCode(urlObj.searchParams.get('code') || '');
+      if (!isValidReferralCodeFormat(code)) {
+        return sendJson(res, 200, { ok: true, valid: false, code: '' });
+      }
+      const store = await readLeadsStore();
+      const participant = store.pilotParticipants.find(
+        (p) =>
+          p.referralCode === code &&
+          p.referralCodeActive &&
+          p.status !== 'rejected' &&
+          p.status !== 'completed'
+      );
+      if (!participant) {
+        return sendJson(res, 200, { ok: true, valid: false, code: '' });
+      }
+      return sendJson(res, 200, { ok: true, valid: true, code: participant.referralCode });
+    }
+
+    // 2d. Public Accountless Client Referral Portal (Token-Gated): GET /api/public/referral/portal
+    if (pathname === '/api/public/referral/portal' && method === 'GET') {
+      const token = (urlObj.searchParams.get('token') || '').trim();
+      if (!/^pt_[a-f0-9]{16,64}$/.test(token)) {
+        return sendJson(res, 404, { ok: false, error: 'Referral portal link not found or invalid.' });
+      }
+      const store = await readLeadsStore();
+      const participant = store.pilotParticipants.find((p) => p.portalToken === token);
+      if (!participant) {
+        return sendJson(res, 404, { ok: false, error: 'Referral portal link not found or invalid.' });
+      }
+      const myReferrals = store.referrals
+        .filter((r) => r.referrerParticipantId === participant.id)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .map((r) => ({
+          id: r.id,
+          businessReferred: r.referredBusinessName,
+          status: r.status,
+          rewardLabel:
+            r.status === 'successful' && r.rewardCredited
+              ? '+1 month (+30 days)'
+              : r.status === 'rejected'
+              ? 'Not eligible'
+              : 'Pending',
+          applicationDate: r.applicationDate,
+          successfulReferralDate: r.successfulReferralDate,
+        }));
+      return sendJson(res, 200, {
+        ok: true,
+        portal: {
+          businessName: participant.businessName,
+          contactName: participant.contactName,
+          status: participant.status,
+          referralCode: participant.referralCode,
+          referralCodeActive: participant.referralCodeActive,
+          pilotStartDate: participant.pilotStartDate,
+          pilotEndDate: participant.pilotEndDate,
+          currentPilotDurationDays: (participant.basePilotDays || 30) + (participant.earnedExtensionDays || 0),
+          successfulReferralsCount: participant.successfulReferralsCount || 0,
+          additionalMonthsEarned: participant.earnedExtensionMonths || 0,
+          earnedExtensionDays: participant.earnedExtensionDays || 0,
+          isReferredParticipant: participant.isReferredParticipant,
+          referrals: myReferrals,
+        },
+      });
     }
 
     // 3. Lead Form Submission: POST /api/resources/:slug/submit
@@ -1828,6 +2253,599 @@ export default async function handler(req: any, res: any) {
         `attachment; filename="appsian-leads-${new Date().toISOString().slice(0, 10)}.csv"`
       );
       return res.end(csv);
+    }
+
+    // 11b. Admin Founding Pilot Referrals Dashboard: GET /api/admin/referrals
+    if (pathname === '/api/admin/referrals' && method === 'GET') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const store = await readLeadsStore();
+      const participantSubIds = new Set(store.pilotParticipants.map((p) => p.submissionId));
+      const unapprovedPilotSubmissions = store.submissions
+        .filter(
+          (s) =>
+            (s.bookingType === 'founding_pilot' ||
+              s.submissionType === 'founding_pilot' ||
+              s.resourceId === '__booking_founding_pilot__') &&
+            !participantSubIds.has(s.id)
+        )
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+      return sendJson(res, 200, {
+        ok: true,
+        overview: {
+          totalReferralApplications: store.referrals.length,
+          pendingReferrals: store.referrals.filter((r) => r.status === 'pending').length,
+          approvedReferrals: store.referrals.filter((r) =>
+            ['approved', 'onboarding', 'active'].includes(r.status)
+          ).length,
+          successfulReferrals: store.referrals.filter((r) => r.status === 'successful').length,
+          rejectedReferrals: store.referrals.filter((r) => r.status === 'rejected').length,
+          totalRewardMonthsEarned: store.referrals.reduce(
+            (sum, r) => sum + (r.rewardCredited ? r.additionalPilotMonthsGranted || 0 : 0),
+            0
+          ),
+          totalPilotExtensionsGrantedDays: store.referrals.reduce(
+            (sum, r) => sum + (r.rewardCredited ? r.additionalPilotDaysGranted || 0 : 0),
+            0
+          ),
+          activeParticipantsCount: store.pilotParticipants.filter((p) =>
+            ['approved', 'onboarding', 'active'].includes(p.status)
+          ).length,
+        },
+        participants: [...store.pilotParticipants].sort(
+          (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+        ),
+        referrals: [...store.referrals].sort(
+          (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+        ),
+        rewardTransactions: [...store.rewardTransactions].sort(
+          (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+        ),
+        auditLog: [...store.referralAuditLog].slice(0, 200),
+        unapprovedPilotSubmissions,
+      });
+    }
+
+    // 11c. Admin Approve Pilot Participant: POST /api/admin/referrals/participants/approve
+    if (pathname === '/api/admin/referrals/participants/approve' && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const body = await readJsonBody(req, 20480);
+      const submissionId = String(body?.submissionId || '').trim();
+      if (!/^sub_[a-f0-9]{16,64}$/.test(submissionId)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid submission ID.' });
+      }
+      const activateImmediately = body?.activateImmediately === true;
+      const startDate = typeof body?.startDate === 'string' ? body.startDate.trim() : undefined;
+
+      const store = await readLeadsStore();
+      const sub = store.submissions.find((s) => s.id === submissionId);
+      if (!sub) return sendJson(res, 400, { ok: false, error: 'Founding Pilot submission not found.' });
+
+      const existing = store.pilotParticipants.find((p) => p.submissionId === sub.id);
+      if (existing) {
+        return sendJson(res, 200, { ok: true, participant: existing, created: false });
+      }
+
+      const linkedReferral = sub.referralId
+        ? store.referrals.find((r) => r.id === sub.referralId)
+        : undefined;
+      if (linkedReferral && linkedReferral.status === 'rejected' && linkedReferral.abuseFlags.length > 0) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'This application has unresolved referral abuse flags. Resolve the referral dispute first before approving.',
+        });
+      }
+
+      const nextStatus: ParticipantStatus = activateImmediately ? 'active' : 'approved';
+      const participant = createParticipantFromSubmission(store, sub, {
+        status: nextStatus,
+        startDate: startDate || null,
+        isReferred: Boolean(linkedReferral && linkedReferral.status !== 'rejected'),
+        referredByParticipantId: linkedReferral?.referrerParticipantId,
+        referredByCode: linkedReferral?.referralCode,
+      });
+
+      const nowIso = new Date().toISOString();
+      if (linkedReferral && linkedReferral.status !== 'rejected') {
+        linkedReferral.referredParticipantId = participant.id;
+        linkedReferral.status = activateImmediately ? 'active' : 'approved';
+        linkedReferral.approvedAt = linkedReferral.approvedAt || nowIso;
+        if (activateImmediately) {
+          linkedReferral.pilotActivationDate = linkedReferral.pilotActivationDate || nowIso;
+          linkedReferral.referredPilotStartDate = participant.pilotStartDate;
+          linkedReferral.referredPilotEndDate = participant.pilotEndDate;
+        }
+        linkedReferral.updatedAt = nowIso;
+      }
+
+      appendAudit(store, {
+        action: activateImmediately ? 'participant_approved_and_live' : 'participant_approved',
+        participantId: participant.id,
+        referralId: linkedReferral?.id,
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: `Approved ${participant.businessName} for Founding Pilot (code ${participant.referralCode})`,
+      });
+      await writeLeadsStore(store);
+
+      await notifyParticipantOnboarding(
+        participant,
+        participant.isReferredParticipant,
+        getRequestOrigin(req)
+      );
+      return sendJson(res, 200, { ok: true, participant, created: true });
+    }
+
+    // 11d. Admin Activate Participant: POST /api/admin/referrals/participants/:id/activate
+    const actMatch = pathname.match(/^\/api\/admin\/referrals\/participants\/([^/]+)\/activate$/);
+    if (actMatch && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const participantId = decodeURIComponent(actMatch[1]).trim();
+      const body = await readJsonBody(req, 10240);
+      const store = await readLeadsStore();
+      const participant = store.pilotParticipants.find((p) => p.id === participantId);
+      if (!participant) return sendJson(res, 400, { ok: false, error: 'Pilot participant not found.' });
+
+      const nowIso = new Date().toISOString();
+      const rawStart = typeof body?.startDate === 'string' ? body.startDate.trim() : '';
+      const start =
+        rawStart && parseUtcDateString(rawStart)
+          ? rawStart
+          : participant.pilotStartDate || toUtcDateString();
+      const baseEnd = addCalendarDays(start, (participant.basePilotDays || 30) - 1);
+      const effectiveEnd = addCalendarDays(baseEnd, participant.earnedExtensionDays || 0);
+
+      participant.status = 'active';
+      participant.referralCodeActive = true;
+      participant.pilotStartDate = start;
+      participant.basePilotEndDate = baseEnd;
+      participant.pilotEndDate = effectiveEnd;
+      participant.activatedAt = participant.activatedAt || nowIso;
+      participant.updatedAt = nowIso;
+
+      const ref = store.referrals.find((r) => r.referredParticipantId === participant.id);
+      if (ref && ref.status !== 'rejected' && ref.status !== 'successful') {
+        ref.status = 'active';
+        ref.pilotActivationDate = ref.pilotActivationDate || nowIso;
+        ref.referredPilotStartDate = start;
+        ref.referredPilotEndDate = effectiveEnd;
+        ref.updatedAt = nowIso;
+      }
+
+      appendAudit(store, {
+        action: 'participant_activated',
+        participantId: participant.id,
+        referralId: ref?.id,
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: `Marked ${participant.businessName} live (${start} → ${effectiveEnd})`,
+      });
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, participant });
+    }
+
+    // 11e. Admin Toggle Participant Code: POST /api/admin/referrals/participants/:id/toggle-code
+    const toggleMatch = pathname.match(/^\/api\/admin\/referrals\/participants\/([^/]+)\/toggle-code$/);
+    if (toggleMatch && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const participantId = decodeURIComponent(toggleMatch[1]).trim();
+      const body = await readJsonBody(req, 10240);
+      const active = Boolean(body?.active);
+      const store = await readLeadsStore();
+      const participant = store.pilotParticipants.find((p) => p.id === participantId);
+      if (!participant) return sendJson(res, 400, { ok: false, error: 'Pilot participant not found.' });
+
+      participant.referralCodeActive = active;
+      participant.updatedAt = new Date().toISOString();
+      appendAudit(store, {
+        action: active ? 'referral_code_enabled' : 'referral_code_disabled',
+        participantId: participant.id,
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: `${active ? 'Enabled' : 'Disabled'} referral code ${participant.referralCode} for ${participant.businessName}`,
+      });
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, participant });
+    }
+
+    // 11f. Admin Referral Status Update: POST /api/admin/referrals/:id/status
+    const refStatusMatch = pathname.match(/^\/api\/admin\/referrals\/([^/]+)\/status$/);
+    if (refStatusMatch && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const referralId = decodeURIComponent(refStatusMatch[1]).trim();
+      const body = await readJsonBody(req, 20480);
+      const status = String(body?.status || '').trim();
+      if (!['approved', 'onboarding', 'active', 'rejected'].includes(status)) {
+        return sendJson(res, 400, { ok: false, error: 'Unsupported referral status transition.' });
+      }
+      const rejectionReason = typeof body?.rejectionReason === 'string' ? body.rejectionReason : '';
+      const startDate = typeof body?.startDate === 'string' ? body.startDate.trim() : '';
+
+      const store = await readLeadsStore();
+      const referral = store.referrals.find((r) => r.id === referralId);
+      if (!referral) return sendJson(res, 400, { ok: false, error: 'Referral record not found.' });
+      if (referral.status === 'successful' || referral.rewardCredited) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Cannot alter a confirmed successful referral directly. Revoke the credited reward first.',
+        });
+      }
+      if (status !== 'rejected' && referral.abuseFlags.length > 0 && referral.status === 'rejected') {
+        return sendJson(res, 400, { ok: false, error: 'Resolve flagged referral dispute before approving.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      let newlyCreatedParticipant: PilotParticipantRecord | null = null;
+      let referredParticipant = referral.referredParticipantId
+        ? store.pilotParticipants.find((p) => p.id === referral.referredParticipantId)
+        : store.pilotParticipants.find((p) => p.submissionId === referral.referredSubmissionId);
+
+      if (status === 'rejected') {
+        referral.status = 'rejected';
+        referral.pilotEligibility = 'ineligible';
+        referral.rejectedAt = nowIso;
+        referral.rejectionReason = rejectionReason.trim() || 'Rejected by admin';
+        referral.updatedAt = nowIso;
+        if (referredParticipant) {
+          referredParticipant.status = 'rejected';
+          referredParticipant.referralCodeActive = false;
+          referredParticipant.updatedAt = nowIso;
+        }
+        appendAudit(store, {
+          action: 'referral_rejected',
+          referralId: referral.id,
+          participantId: referredParticipant?.id,
+          actorEmail: authResult.user.email || ADMIN_EMAIL,
+          summary: `Rejected referral for ${referral.referredBusinessName}: ${referral.rejectionReason}`,
+        });
+        await writeLeadsStore(store);
+        return sendJson(res, 200, { ok: true, referral, newlyCreatedParticipant: null });
+      }
+
+      if (!referredParticipant) {
+        const sub = store.submissions.find((s) => s.id === referral.referredSubmissionId);
+        if (!sub) return sendJson(res, 400, { ok: false, error: 'Linked referred submission not found.' });
+        referredParticipant = createParticipantFromSubmission(store, sub, {
+          status: status as ParticipantStatus,
+          startDate: startDate || null,
+          isReferred: true,
+          referredByParticipantId: referral.referrerParticipantId,
+          referredByCode: referral.referralCode,
+        });
+        newlyCreatedParticipant = referredParticipant;
+        referral.referredParticipantId = referredParticipant.id;
+      } else {
+        referredParticipant.status = status as ParticipantStatus;
+        referredParticipant.referralCodeActive = true;
+        referredParticipant.updatedAt = nowIso;
+        if (status === 'active') {
+          const start =
+            startDate && parseUtcDateString(startDate)
+              ? startDate
+              : referredParticipant.pilotStartDate || toUtcDateString();
+          const baseEnd = addCalendarDays(start, (referredParticipant.basePilotDays || 30) - 1);
+          const effEnd = addCalendarDays(baseEnd, referredParticipant.earnedExtensionDays || 0);
+          referredParticipant.pilotStartDate = start;
+          referredParticipant.basePilotEndDate = baseEnd;
+          referredParticipant.pilotEndDate = effEnd;
+          referredParticipant.activatedAt = referredParticipant.activatedAt || nowIso;
+        }
+      }
+
+      referral.status = status as ReferralStatus;
+      referral.pilotEligibility = 'eligible_1_month';
+      if (status === 'approved') referral.approvedAt = referral.approvedAt || nowIso;
+      if (status === 'onboarding') {
+        referral.approvedAt = referral.approvedAt || nowIso;
+        referral.onboardingAt = referral.onboardingAt || nowIso;
+      }
+      if (status === 'active') {
+        referral.approvedAt = referral.approvedAt || nowIso;
+        referral.onboardingAt = referral.onboardingAt || nowIso;
+        referral.pilotActivationDate = referral.pilotActivationDate || nowIso;
+        referral.referredPilotStartDate = referredParticipant.pilotStartDate;
+        referral.referredPilotEndDate = referredParticipant.pilotEndDate;
+      }
+      referral.updatedAt = nowIso;
+
+      appendAudit(store, {
+        action: `referral_${status}`,
+        referralId: referral.id,
+        participantId: referredParticipant.id,
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: `Updated referral for ${referral.referredBusinessName} to "${status}"`,
+      });
+      await writeLeadsStore(store);
+
+      if (newlyCreatedParticipant) {
+        await notifyParticipantOnboarding(newlyCreatedParticipant, true, getRequestOrigin(req));
+      }
+      return sendJson(res, 200, { ok: true, referral, newlyCreatedParticipant });
+    }
+
+    // 11g. Admin Confirm Successful Referral & Credit +1 Month: POST /api/admin/referrals/:id/confirm
+    const confirmMatch = pathname.match(/^\/api\/admin\/referrals\/([^/]+)\/confirm$/);
+    if (confirmMatch && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const referralId = decodeURIComponent(confirmMatch[1]).trim();
+      const body = await readJsonBody(req, 10240);
+      const startDateIfNotLive =
+        typeof body?.startDateIfNotLive === 'string' ? body.startDateIfNotLive.trim() : undefined;
+
+      const store = await readLeadsStore();
+      const referral = store.referrals.find((r) => r.id === referralId);
+      if (!referral) return sendJson(res, 400, { ok: false, error: 'Referral record not found.' });
+      const referrer = store.pilotParticipants.find((p) => p.id === referral.referrerParticipantId);
+      if (!referrer) return sendJson(res, 400, { ok: false, error: 'Referrer participant record not found.' });
+      if (referral.status === 'rejected') {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Rejected or flagged referrals cannot be marked successful. Resolve any dispute first.',
+        });
+      }
+
+      const idempotencyKey = `credit::${referral.id}`;
+      const existingCreditTx = store.rewardTransactions.find(
+        (tx) => tx.idempotencyKey === idempotencyKey && tx.type === 'credit'
+      );
+      if (referral.status === 'successful' || referral.rewardCredited || existingCreditTx) {
+        return sendJson(res, 200, {
+          ok: true,
+          alreadyProcessed: true,
+          referral,
+          referrer,
+          transaction: existingCreditTx || null,
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      let referredParticipant = referral.referredParticipantId
+        ? store.pilotParticipants.find((p) => p.id === referral.referredParticipantId)
+        : store.pilotParticipants.find((p) => p.submissionId === referral.referredSubmissionId);
+      if (!referredParticipant) {
+        const sub = store.submissions.find((s) => s.id === referral.referredSubmissionId);
+        if (sub) {
+          referredParticipant = createParticipantFromSubmission(store, sub, {
+            status: 'active',
+            startDate: startDateIfNotLive || toUtcDateString(),
+            isReferred: true,
+            referredByParticipantId: referrer.id,
+            referredByCode: referral.referralCode,
+          });
+          referral.referredParticipantId = referredParticipant.id;
+        }
+      } else if (referredParticipant.status !== 'active') {
+        const start =
+          startDateIfNotLive && parseUtcDateString(startDateIfNotLive)
+            ? startDateIfNotLive
+            : referredParticipant.pilotStartDate || toUtcDateString();
+        const baseEnd = addCalendarDays(start, (referredParticipant.basePilotDays || 30) - 1);
+        const effEnd = addCalendarDays(baseEnd, referredParticipant.earnedExtensionDays || 0);
+        referredParticipant.status = 'active';
+        referredParticipant.referralCodeActive = true;
+        referredParticipant.pilotStartDate = start;
+        referredParticipant.basePilotEndDate = baseEnd;
+        referredParticipant.pilotEndDate = effEnd;
+        referredParticipant.activatedAt = referredParticipant.activatedAt || nowIso;
+        referredParticipant.updatedAt = nowIso;
+      }
+
+      const prevEndDate = referrer.pilotEndDate;
+      let newEndDate: string | null = prevEndDate;
+      if (prevEndDate) {
+        newEndDate = addCalendarDays(prevEndDate, 30);
+      } else if (referrer.pilotStartDate) {
+        const base =
+          referrer.basePilotEndDate ||
+          addCalendarDays(referrer.pilotStartDate, (referrer.basePilotDays || 30) - 1);
+        newEndDate = addCalendarDays(base, (referrer.earnedExtensionDays || 0) + 30);
+      }
+
+      referrer.successfulReferralsCount = (referrer.successfulReferralsCount || 0) + 1;
+      referrer.earnedExtensionMonths = (referrer.earnedExtensionMonths || 0) + 1;
+      referrer.earnedExtensionDays = (referrer.earnedExtensionDays || 0) + 30;
+      referrer.pilotEndDate = newEndDate;
+      referrer.updatedAt = nowIso;
+
+      const tx: RewardTransactionRecord = {
+        id: `rtx_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+        referralId: referral.id,
+        referrerParticipantId: referrer.id,
+        referrerBusinessName: referrer.businessName,
+        referredBusinessName: referral.referredBusinessName,
+        type: 'credit',
+        monthsDelta: 1,
+        daysDelta: 30,
+        previousEndDate: prevEndDate,
+        newEndDate,
+        reason: `Successful referral live confirmation (${referral.referredBusinessName})`,
+        performedBy: authResult.user.email || ADMIN_EMAIL,
+        idempotencyKey,
+        createdAt: nowIso,
+      };
+      store.rewardTransactions.unshift(tx);
+
+      referral.status = 'successful';
+      referral.pilotEligibility = 'eligible_1_month';
+      referral.approvedAt = referral.approvedAt || nowIso;
+      referral.onboardingAt = referral.onboardingAt || nowIso;
+      referral.pilotActivationDate = referral.pilotActivationDate || nowIso;
+      referral.referredPilotStartDate =
+        referral.referredPilotStartDate || referredParticipant?.pilotStartDate || null;
+      referral.referredPilotEndDate =
+        referral.referredPilotEndDate || referredParticipant?.pilotEndDate || null;
+      referral.successfulReferralDate = nowIso;
+      referral.rewardCredited = true;
+      referral.rewardTransactionId = tx.id;
+      referral.additionalPilotMonthsGranted = 1;
+      referral.additionalPilotDaysGranted = 30;
+      referral.updatedAt = nowIso;
+
+      appendAudit(store, {
+        action: 'referral_confirmed_successful',
+        referralId: referral.id,
+        participantId: referrer.id,
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: `Confirmed successful referral (${referral.referredBusinessName}) and credited +1 month (+30 days) to ${referrer.businessName}. New end date: ${newEndDate || 'pending start'}`,
+        details: { previousEndDate: prevEndDate, newEndDate, txId: tx.id },
+      });
+      await writeLeadsStore(store);
+
+      await notifyReferralSuccessfulReward(
+        referrer,
+        referral.referredBusinessName,
+        getRequestOrigin(req)
+      );
+      return sendJson(res, 200, { ok: true, alreadyProcessed: false, referral, referrer, transaction: tx });
+    }
+
+    // 11h. Admin Revoke Referral Reward: POST /api/admin/referrals/:id/revoke
+    const revokeMatch = pathname.match(/^\/api\/admin\/referrals\/([^/]+)\/revoke$/);
+    if (revokeMatch && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const referralId = decodeURIComponent(revokeMatch[1]).trim();
+      const body = await readJsonBody(req, 10240);
+      const cleanReason = String(body?.reason || '').trim();
+      if (!cleanReason) {
+        return sendJson(res, 400, { ok: false, error: 'A reason is required to revoke or correct a credited reward.' });
+      }
+
+      const store = await readLeadsStore();
+      const referral = store.referrals.find((r) => r.id === referralId);
+      if (!referral) return sendJson(res, 400, { ok: false, error: 'Referral record not found.' });
+      if (!referral.rewardCredited) {
+        return sendJson(res, 400, { ok: false, error: 'This referral does not currently have an active credited reward.' });
+      }
+      const referrer = store.pilotParticipants.find((p) => p.id === referral.referrerParticipantId);
+      if (!referrer) return sendJson(res, 400, { ok: false, error: 'Referrer participant record not found.' });
+
+      const nowIso = new Date().toISOString();
+      const prevEndDate = referrer.pilotEndDate;
+      referrer.successfulReferralsCount = Math.max(0, (referrer.successfulReferralsCount || 0) - 1);
+      referrer.earnedExtensionMonths = Math.max(0, (referrer.earnedExtensionMonths || 0) - 1);
+      referrer.earnedExtensionDays = Math.max(0, (referrer.earnedExtensionDays || 0) - 30);
+
+      let newEndDate: string | null = prevEndDate;
+      if (referrer.basePilotEndDate) {
+        newEndDate = addCalendarDays(referrer.basePilotEndDate, referrer.earnedExtensionDays);
+      } else if (prevEndDate) {
+        newEndDate = addCalendarDays(prevEndDate, -30);
+      }
+      referrer.pilotEndDate = newEndDate;
+      referrer.updatedAt = nowIso;
+
+      const tx: RewardTransactionRecord = {
+        id: `rtx_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+        referralId: referral.id,
+        referrerParticipantId: referrer.id,
+        referrerBusinessName: referrer.businessName,
+        referredBusinessName: referral.referredBusinessName,
+        type: 'revoke',
+        monthsDelta: -1,
+        daysDelta: -30,
+        previousEndDate: prevEndDate,
+        newEndDate,
+        reason: cleanReason,
+        performedBy: authResult.user.email || ADMIN_EMAIL,
+        idempotencyKey: `revoke::${referral.id}::${Date.now()}`,
+        createdAt: nowIso,
+      };
+      store.rewardTransactions.unshift(tx);
+      store.rewardTransactions = store.rewardTransactions.map((item) =>
+        item.idempotencyKey === `credit::${referral.id}`
+          ? { ...item, idempotencyKey: `${item.idempotencyKey}::revoked_${item.id}` }
+          : item
+      );
+
+      referral.rewardCredited = false;
+      referral.additionalPilotMonthsGranted = 0;
+      referral.additionalPilotDaysGranted = 0;
+      referral.status = 'rejected';
+      referral.rejectedAt = nowIso;
+      referral.rejectionReason = `Reward revoked: ${cleanReason}`;
+      referral.updatedAt = nowIso;
+
+      appendAudit(store, {
+        action: 'reward_revoked',
+        referralId: referral.id,
+        participantId: referrer.id,
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: `Revoked 1-month reward from ${referrer.businessName} for ${referral.referredBusinessName}: ${cleanReason}`,
+        details: { previousEndDate: prevEndDate, newEndDate, txId: tx.id },
+      });
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, referral, referrer, transaction: tx });
+    }
+
+    // 11i. Admin Resolve Referral Dispute: POST /api/admin/referrals/:id/resolve
+    const resolveMatch = pathname.match(/^\/api\/admin\/referrals\/([^/]+)\/resolve$/);
+    if (resolveMatch && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const referralId = decodeURIComponent(resolveMatch[1]).trim();
+      const body = await readJsonBody(req, 10240);
+      const resolution = String(body?.resolution || '').trim();
+      if (resolution !== 'clear_to_pending' && resolution !== 'confirm_reject') {
+        return sendJson(res, 400, { ok: false, error: 'Invalid dispute resolution.' });
+      }
+      const cleanNote = String(body?.note || '').trim();
+      if (!cleanNote) {
+        return sendJson(res, 400, { ok: false, error: 'Please enter an audit note explaining this dispute resolution.' });
+      }
+
+      const store = await readLeadsStore();
+      const referral = store.referrals.find((r) => r.id === referralId);
+      if (!referral) return sendJson(res, 400, { ok: false, error: 'Referral record not found.' });
+      if (referral.rewardCredited) {
+        return sendJson(res, 400, { ok: false, error: 'Cannot alter dispute on an already rewarded referral.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      if (resolution === 'clear_to_pending') {
+        referral.status = 'pending';
+        referral.pilotEligibility = 'eligible_1_month';
+        referral.rejectedAt = null;
+        referral.rejectionReason = '';
+        referral.abuseFlags = [];
+        referral.adminNotes = cleanNote;
+      } else {
+        referral.status = 'rejected';
+        referral.pilotEligibility = 'ineligible';
+        referral.rejectedAt = referral.rejectedAt || nowIso;
+        referral.rejectionReason = cleanNote;
+        referral.adminNotes = cleanNote;
+      }
+      referral.updatedAt = nowIso;
+
+      appendAudit(store, {
+        action: 'dispute_resolved',
+        referralId: referral.id,
+        participantId: referral.referrerParticipantId,
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: `Resolved dispute (${resolution}) for ${referral.referredBusinessName}: ${cleanNote}`,
+      });
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, referral });
     }
 
     // 12. Signed File Download: GET /api/download

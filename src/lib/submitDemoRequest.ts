@@ -3,11 +3,18 @@
  * Sends payload to serverless endpoint /api/lead which safely forwards to Telegram.
  */
 
+import {
+  getStoredReferralCode,
+  isValidReferralCodeFormatClient,
+  normalizeReferralCodeClient,
+} from './referral';
+
 export interface SubmitDemoRequestPayload {
   source: 'hero' | 'final-cta' | 'booking-page';
   bookingType?: 'standard' | 'founding_pilot';
   bookingSource?: string;
   tag?: string;
+  refCode?: string;
   name?: string;
   email: string;
   business?: string;
@@ -26,13 +33,26 @@ export interface SubmitDemoRequestPayload {
 // Backwards-compatible interface alias
 export type DemoRequestPayload = SubmitDemoRequestPayload;
 
+export interface LeadReferralAttributionResponse {
+  validReferralRecorded: boolean;
+  code: string;
+  note: string;
+}
+
 export async function submitDemoRequest(
   payload: SubmitDemoRequestPayload
-): Promise<{ ok: boolean; success?: boolean; bookingType?: string; tag?: string }> {
+): Promise<{
+  ok: boolean;
+  success?: boolean;
+  bookingType?: string;
+  tag?: string;
+  referralAttribution?: LeadReferralAttributionResponse | null;
+}> {
   // Extract UTM parameters and booking metadata from window.location if not explicitly passed
   let utm: Record<string, string> = { ...(payload.utm || {}) };
   let urlBookingType = '';
   let urlBookingSource = '';
+  let urlRefCode = '';
   if (typeof window !== 'undefined') {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -47,6 +67,7 @@ export async function submitDemoRequest(
       }
       urlBookingType = (params.get('booking_type') || '').trim();
       urlBookingSource = (params.get('source') || '').trim();
+      urlRefCode = (params.get('ref') || '').trim();
     } catch {
       // ignore query parsing errors
     }
@@ -69,6 +90,11 @@ export async function submitDemoRequest(
     payload.tag ||
     (resolvedBookingType === 'founding_pilot' ? 'founding_pilot' : 'standard_booking');
 
+  const resolvedRefCandidate =
+    resolvedBookingType === 'founding_pilot'
+      ? normalizeReferralCodeClient(payload.refCode || urlRefCode || getStoredReferralCode())
+      : '';
+
   // Build clean payload with only non-empty fields
   const body: Record<string, any> = {
     source: payload.source,
@@ -77,6 +103,10 @@ export async function submitDemoRequest(
     tag: resolvedTag,
     email: payload.email.trim(),
   };
+
+  if (resolvedBookingType === 'founding_pilot' && isValidReferralCodeFormatClient(resolvedRefCandidate)) {
+    body.refCode = resolvedRefCandidate;
+  }
 
   if (payload.name && payload.name.trim()) body.name = payload.name.trim();
   if (payload.business && payload.business.trim()) body.business = payload.business.trim();
@@ -118,7 +148,13 @@ export async function submitDemoRequest(
 
   // Success
   if (res.ok && data?.ok) {
-    return { ok: true, success: true };
+    return {
+      ok: true,
+      success: true,
+      bookingType: data.bookingType || resolvedBookingType,
+      tag: data.tag || resolvedTag,
+      referralAttribution: data.referralAttribution || null,
+    };
   }
 
   // If the server returned a specific error message, show it

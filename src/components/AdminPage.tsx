@@ -23,6 +23,8 @@ import {
   FolderOpen,
   ShieldCheck,
   X,
+  Gift,
+  UserCheck,
 } from 'lucide-react';
 import {
   auth,
@@ -35,6 +37,7 @@ import {
 } from '../lib/firebase';
 import {
   ALLOWED_FILE_EXTENSIONS,
+  approveAdminPilotSubmission,
   createEmptyResourceInput,
   createResource,
   deleteAdminSubmission,
@@ -44,6 +47,7 @@ import {
   duplicateResource,
   generateTestSignedDownloadUrl,
   getAdminAnalytics,
+  getAdminReferralsDashboard,
   isSlugAvailable,
   isValidHttpOrRelativeUrl,
   listAdminResources,
@@ -57,14 +61,16 @@ import {
   type AdminAnalyticsData,
   type AdminSubmission,
   type DeliveryType,
+  type ReferralsDashboardData,
   type Resource,
   type ResourceFileItem,
   type ResourceInput,
 } from '../lib/resources';
 import { AppsianIcon } from './AppsianLogo';
+import { AdminReferralsTab } from './AdminReferralsTab';
 import { navigate } from '../lib/navigate';
 
-type AdminTab = 'resources' | 'submissions' | 'analytics';
+type AdminTab = 'resources' | 'submissions' | 'referrals' | 'analytics';
 type StatusFilter = 'all' | 'published' | 'draft';
 
 function formatShortDate(iso?: string): string {
@@ -131,6 +137,10 @@ export const AdminPage: React.FC = () => {
   const [analytics, setAnalytics] = useState<AdminAnalyticsData | null>(null);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
 
+  const [referralsData, setReferralsData] = useState<ReferralsDashboardData | null>(null);
+  const [loadingReferrals, setLoadingReferrals] = useState(false);
+  const [approvingSubId, setApprovingSubId] = useState<string | null>(null);
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
@@ -191,10 +201,23 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const refreshReferrals = async () => {
+    setLoadingReferrals(true);
+    try {
+      const data = await getAdminReferralsDashboard();
+      setReferralsData(data);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to load referrals.');
+    } finally {
+      setLoadingReferrals(false);
+    }
+  };
+
   useEffect(() => {
     if (authChecked && isAdmin) {
       refreshResources();
       refreshSubmissions();
+      refreshReferrals();
     }
   }, [authChecked, isAdmin]);
 
@@ -202,6 +225,9 @@ export const AdminPage: React.FC = () => {
     if (!authChecked || !isAdmin) return;
     if (activeTab === 'submissions') {
       refreshSubmissions();
+      refreshReferrals();
+    } else if (activeTab === 'referrals') {
+      refreshReferrals();
     } else if (activeTab === 'analytics') {
       refreshAnalytics();
     }
@@ -564,12 +590,37 @@ export const AdminPage: React.FC = () => {
           sub.utmSource.toLowerCase().includes(q) ||
           (sub.tag || '').toLowerCase().includes(q) ||
           (sub.bookingSource || '').toLowerCase().includes(q) ||
-          (sub.trade || '').toLowerCase().includes(q)
+          (sub.trade || '').toLowerCase().includes(q) ||
+          (sub.referralCodeUsed || '').toLowerCase().includes(q) ||
+          (sub.referredByBusiness || '').toLowerCase().includes(q)
         );
       }
       return true;
     });
   }, [submissions, submissionsResourceFilter, submissionsSearch]);
+
+  const approvedParticipantSubIds = useMemo(() => {
+    return new Set((referralsData?.participants || []).map((p) => p.submissionId));
+  }, [referralsData]);
+
+  const referralsAttentionCount =
+    (referralsData?.overview.pendingReferrals || 0) +
+    (referralsData?.unapprovedPilotSubmissions.length || 0);
+
+  const handleQuickApproveSubmission = async (subId: string) => {
+    setApprovingSubId(subId);
+    try {
+      const res = await approveAdminPilotSubmission({ submissionId: subId });
+      showToast(
+        `Approved ${res.participant.businessName}. Referral code: ${res.participant.referralCode}`
+      );
+      await refreshReferrals();
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to approve pilot application.');
+    } finally {
+      setApprovingSubId(null);
+    }
+  };
 
   const handleMarkSeen = async (ids?: string[]) => {
     try {
@@ -861,6 +912,26 @@ export const AdminPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                setActiveTab('referrals');
+                setIsEditorOpen(false);
+              }}
+              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'referrals'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-[#5B5F68] hover:text-[#111827]'
+              }`}
+            >
+              <Gift size={14} />
+              <span>Referrals</span>
+              {referralsAttentionCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-[#0F7A5A] text-white text-[10.5px] font-semibold leading-none">
+                  {referralsAttentionCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setActiveTab('analytics');
                 setIsEditorOpen(false);
               }}
@@ -907,11 +978,15 @@ export const AdminPage: React.FC = () => {
 
       <main className="max-w-[1220px] mx-auto px-4 sm:px-6 py-8">
         {/* Mobile Tab Switcher */}
-        <div className="flex md:hidden items-center gap-1 bg-white p-1 rounded-[12px] border border-black/[0.06] mb-6">
+        <div className="flex md:hidden items-center gap-1 bg-white p-1 rounded-[12px] border border-black/[0.06] mb-6 overflow-x-auto">
           {(
             [
               { id: 'resources', label: 'Resources' },
-              { id: 'submissions', label: unseenCount > 0 ? `Submissions (${unseenCount})` : 'Submissions' },
+              { id: 'submissions', label: unseenCount > 0 ? `Leads (${unseenCount})` : 'Leads' },
+              {
+                id: 'referrals',
+                label: referralsAttentionCount > 0 ? `Referrals (${referralsAttentionCount})` : 'Referrals',
+              },
               { id: 'analytics', label: 'Analytics' },
             ] as { id: AdminTab; label: string }[]
           ).map((t) => (
@@ -922,7 +997,7 @@ export const AdminPage: React.FC = () => {
                 setActiveTab(t.id);
                 setIsEditorOpen(false);
               }}
-              className={`flex-1 h-[34px] rounded-[9px] text-[12.5px] font-medium cursor-pointer ${
+              className={`flex-1 min-w-[82px] h-[34px] px-2 rounded-[9px] text-[12px] font-medium cursor-pointer whitespace-nowrap ${
                 activeTab === t.id ? 'bg-[#0A0A0A] text-white' : 'text-[#5B5F68]'
               }`}
             >
@@ -1134,6 +1209,17 @@ export const AdminPage: React.FC = () => {
                                   source: {sub.bookingSource}
                                 </span>
                               )}
+                              {sub.referralCodeUsed && (
+                                <span className="px-2.5 py-0.5 rounded-full bg-[#E8FAF1] text-[#0F7A5A] border border-[#A7F3D0] text-[11.5px] font-semibold">
+                                  ref: {sub.referralCodeUsed}
+                                  {sub.referredByBusiness ? ` (${sub.referredByBusiness})` : ''}
+                                </span>
+                              )}
+                              {sub.pilotEligibility === 'eligible_1_month' && (
+                                <span className="px-2.5 py-0.5 rounded-full bg-[#EEF4FF] text-[#1D4ED8] text-[11.5px] font-medium">
+                                  Eligible: 1-mo Pilot
+                                </span>
+                              )}
                             </>
                           ) : (
                             <>
@@ -1166,7 +1252,29 @@ export const AdminPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {isPilot && !approvedParticipantSubIds.has(sub.id) && (
+                          <button
+                            type="button"
+                            disabled={approvingSubId === sub.id}
+                            onClick={() => handleQuickApproveSubmission(sub.id)}
+                            className="h-9 px-3 rounded-[10px] bg-[#0F7A5A] text-white text-[12.5px] font-semibold hover:opacity-90 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          >
+                            <UserCheck size={13} />
+                            <span>
+                              {approvingSubId === sub.id ? 'Approving…' : 'Approve Pilot'}
+                            </span>
+                          </button>
+                        )}
+                        {isPilot && approvedParticipantSubIds.has(sub.id) && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('referrals')}
+                            className="h-9 px-3 rounded-[10px] bg-[#E8FAF1] border border-[#A7F3D0] text-[#0F7A5A] text-[12px] font-semibold cursor-pointer"
+                          >
+                            Pilot Approved →
+                          </button>
+                        )}
                         {!sub.seen && (
                           <button
                             type="button"
@@ -1192,6 +1300,14 @@ export const AdminPage: React.FC = () => {
               </div>
             )}
           </div>
+        ) : activeTab === 'referrals' ? (
+          /* ================= FOUNDING PILOT REFERRALS TAB ================= */
+          <AdminReferralsTab
+            data={referralsData}
+            loading={loadingReferrals}
+            onRefresh={refreshReferrals}
+            onToast={showToast}
+          />
         ) : activeTab === 'analytics' ? (
           /* ================= ANALYTICS TAB ================= */
           <div className="space-y-6">

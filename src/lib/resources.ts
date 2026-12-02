@@ -740,6 +740,14 @@ export interface AdminSubmission {
   whenUnanswered?: string;
   handles?: string[];
   pageUrl?: string;
+  referralCodeUsed?: string;
+  referredByParticipantId?: string;
+  referredBySubmissionId?: string;
+  referredByBusiness?: string;
+  referralId?: string;
+  referralSource?: string;
+  pilotEligibility?: 'eligible_1_month' | 'standard_pilot' | 'pending_review' | 'ineligible';
+  referralAttributionNote?: string;
   agreedPrivacy: boolean;
   consentMarketing: boolean;
   consentTimestamp: string;
@@ -918,4 +926,341 @@ export async function downloadAdminCsv(resourceId?: string): Promise<void> {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+// ---------------- ADMIN FOUNDING PILOT REFERRAL API ----------------
+
+export type ReferralStatus =
+  | 'pending'
+  | 'approved'
+  | 'onboarding'
+  | 'active'
+  | 'successful'
+  | 'rejected';
+
+export type ParticipantStatus =
+  | 'approved'
+  | 'onboarding'
+  | 'active'
+  | 'completed'
+  | 'rejected';
+
+export interface PilotParticipant {
+  id: string;
+  submissionId: string;
+  businessName: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  trade: string;
+  website?: string;
+  status: ParticipantStatus;
+  referralCode: string;
+  referralCodeActive: boolean;
+  portalToken: string;
+  basePilotDays: number;
+  pilotStartDate: string | null;
+  basePilotEndDate: string | null;
+  pilotEndDate: string | null;
+  successfulReferralsCount: number;
+  earnedExtensionMonths: number;
+  earnedExtensionDays: number;
+  isReferredParticipant: boolean;
+  referredByParticipantId?: string;
+  referredByCode?: string;
+  approvedAt: string;
+  activatedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PilotReferral {
+  id: string;
+  referralCode: string;
+  referrerParticipantId: string;
+  referrerSubmissionId: string;
+  referrerBusinessName: string;
+  referrerContactName: string;
+  referrerEmail: string;
+  referrerPhone: string;
+  referredSubmissionId: string;
+  referredParticipantId: string | null;
+  referredBusinessName: string;
+  referredContactName: string;
+  referredEmail: string;
+  referredPhone: string;
+  referredTrade: string;
+  referralSource: string;
+  status: ReferralStatus;
+  pilotEligibility: 'eligible_1_month' | 'pending_review' | 'ineligible';
+  referredPilotStartDate: string | null;
+  referredPilotEndDate: string | null;
+  applicationDate: string;
+  approvedAt: string | null;
+  onboardingAt: string | null;
+  pilotActivationDate: string | null;
+  successfulReferralDate: string | null;
+  rejectedAt: string | null;
+  rejectionReason: string;
+  rewardCredited: boolean;
+  rewardTransactionId: string | null;
+  additionalPilotMonthsGranted: number;
+  additionalPilotDaysGranted: number;
+  abuseFlags: string[];
+  adminNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RewardTransaction {
+  id: string;
+  referralId: string;
+  referrerParticipantId: string;
+  referrerBusinessName: string;
+  referredBusinessName: string;
+  type: 'credit' | 'revoke';
+  monthsDelta: number;
+  daysDelta: number;
+  previousEndDate: string | null;
+  newEndDate: string | null;
+  reason: string;
+  performedBy: string;
+  idempotencyKey: string;
+  createdAt: string;
+}
+
+export interface ReferralAuditEntry {
+  id: string;
+  action: string;
+  referralId?: string;
+  participantId?: string;
+  actorEmail: string;
+  summary: string;
+  details?: Record<string, any>;
+  createdAt: string;
+}
+
+export interface ReferralsDashboardData {
+  overview: {
+    totalReferralApplications: number;
+    pendingReferrals: number;
+    approvedReferrals: number;
+    successfulReferrals: number;
+    rejectedReferrals: number;
+    totalRewardMonthsEarned: number;
+    totalPilotExtensionsGrantedDays: number;
+    activeParticipantsCount: number;
+  };
+  participants: PilotParticipant[];
+  referrals: PilotReferral[];
+  rewardTransactions: RewardTransaction[];
+  auditLog: ReferralAuditEntry[];
+  unapprovedPilotSubmissions: AdminSubmission[];
+}
+
+export async function getAdminReferralsDashboard(): Promise<ReferralsDashboardData> {
+  const token = await getAuthToken();
+  const res = await fetch('/api/admin/referrals', {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  const data = await parseJsonResponse(res, 'Failed to load referral dashboard');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to load referral dashboard');
+  }
+  return {
+    overview: data.overview,
+    participants: data.participants || [],
+    referrals: data.referrals || [],
+    rewardTransactions: data.rewardTransactions || [],
+    auditLog: data.auditLog || [],
+    unapprovedPilotSubmissions: data.unapprovedPilotSubmissions || [],
+  };
+}
+
+export async function approveAdminPilotSubmission(params: {
+  submissionId: string;
+  activateImmediately?: boolean;
+  startDate?: string;
+}): Promise<{ participant: PilotParticipant; created: boolean }> {
+  const token = await getAuthToken();
+  const res = await fetch('/api/admin/referrals/participants/approve', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonResponse(res, 'Failed to approve Founding Pilot submission');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to approve Founding Pilot submission');
+  }
+  return { participant: data.participant, created: Boolean(data.created) };
+}
+
+export async function activateAdminPilotParticipant(params: {
+  participantId: string;
+  startDate?: string;
+}): Promise<PilotParticipant> {
+  const token = await getAuthToken();
+  const res = await fetch(
+    `/api/admin/referrals/participants/${encodeURIComponent(params.participantId)}/activate`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ startDate: params.startDate }),
+    }
+  );
+  const data = await parseJsonResponse(res, 'Failed to mark pilot participant live');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to mark pilot participant live');
+  }
+  return data.participant;
+}
+
+export async function toggleAdminParticipantCode(params: {
+  participantId: string;
+  active: boolean;
+}): Promise<PilotParticipant> {
+  const token = await getAuthToken();
+  const res = await fetch(
+    `/api/admin/referrals/participants/${encodeURIComponent(params.participantId)}/toggle-code`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ active: params.active }),
+    }
+  );
+  const data = await parseJsonResponse(res, 'Failed to update referral code status');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to update referral code status');
+  }
+  return data.participant;
+}
+
+export async function updateAdminReferralStatus(params: {
+  referralId: string;
+  status: 'approved' | 'onboarding' | 'active' | 'rejected';
+  rejectionReason?: string;
+  startDate?: string;
+}): Promise<{ referral: PilotReferral; referredParticipant?: PilotParticipant | null }> {
+  const token = await getAuthToken();
+  const res = await fetch(
+    `/api/admin/referrals/${encodeURIComponent(params.referralId)}/status`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        status: params.status,
+        rejectionReason: params.rejectionReason,
+        startDate: params.startDate,
+      }),
+    }
+  );
+  const data = await parseJsonResponse(res, 'Failed to update referral status');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to update referral status');
+  }
+  return {
+    referral: data.referral,
+    referredParticipant: data.referredParticipant || null,
+  };
+}
+
+export async function confirmAdminReferralSuccess(params: {
+  referralId: string;
+  startDateIfNotLive?: string;
+}): Promise<{
+  referral: PilotReferral;
+  referrer: PilotParticipant;
+  transaction: RewardTransaction;
+  alreadyProcessed: boolean;
+}> {
+  const token = await getAuthToken();
+  const res = await fetch(
+    `/api/admin/referrals/${encodeURIComponent(params.referralId)}/confirm`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ startDateIfNotLive: params.startDateIfNotLive }),
+    }
+  );
+  const data = await parseJsonResponse(res, 'Failed to confirm successful referral');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to confirm successful referral');
+  }
+  return {
+    referral: data.referral,
+    referrer: data.referrer,
+    transaction: data.transaction,
+    alreadyProcessed: Boolean(data.alreadyProcessed),
+  };
+}
+
+export async function revokeAdminReferralReward(params: {
+  referralId: string;
+  reason: string;
+}): Promise<{
+  referral: PilotReferral;
+  referrer: PilotParticipant;
+  transaction: RewardTransaction;
+}> {
+  const token = await getAuthToken();
+  const res = await fetch(
+    `/api/admin/referrals/${encodeURIComponent(params.referralId)}/revoke`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ reason: params.reason }),
+    }
+  );
+  const data = await parseJsonResponse(res, 'Failed to revoke referral reward');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to revoke referral reward');
+  }
+  return {
+    referral: data.referral,
+    referrer: data.referrer,
+    transaction: data.transaction,
+  };
+}
+
+export async function resolveAdminReferralDispute(params: {
+  referralId: string;
+  resolution: 'clear_to_pending' | 'confirm_reject';
+  note: string;
+}): Promise<PilotReferral> {
+  const token = await getAuthToken();
+  const res = await fetch(
+    `/api/admin/referrals/${encodeURIComponent(params.referralId)}/resolve`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ resolution: params.resolution, note: params.note }),
+    }
+  );
+  const data = await parseJsonResponse(res, 'Failed to resolve referral dispute');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to resolve referral dispute');
+  }
+  return data.referral;
 }

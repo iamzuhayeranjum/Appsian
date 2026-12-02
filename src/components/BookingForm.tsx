@@ -179,15 +179,22 @@ const UnderlineSelect: React.FC<{
 );
 
 interface BookingFormProps {
-  onSuccess: (info: { firstName: string; business: string }) => void;
+  onSuccess: (info: {
+    firstName: string;
+    business: string;
+    referredByBusiness?: string;
+    referralCodeUsed?: string;
+  }) => void;
   bookingType?: 'standard' | 'founding_pilot';
   bookingSource?: string;
+  refCode?: string;
 }
 
 export const BookingForm: React.FC<BookingFormProps> = ({
   onSuccess,
   bookingType: propBookingType,
   bookingSource: propBookingSource,
+  refCode: propRefCode,
 }) => {
   const [values, setValues] = useState<FormValues>(() => {
     const q = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
@@ -287,11 +294,12 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     const formattedSite = site && !/^https?:\/\//i.test(site) ? `https://${site}` : site;
 
     try {
-      await submitDemoRequest({
+      const response = await submitDemoRequest({
         source: 'booking-page',
         bookingType: resolvedBookingType,
         bookingSource: resolvedBookingSource,
         tag: resolvedTag,
+        refCode: isFoundingPilot ? propRefCode : undefined,
         name: values.name.trim(),
         business: values.business_name.trim(),
         email: values.email.trim(),
@@ -318,6 +326,9 @@ export const BookingForm: React.FC<BookingFormProps> = ({
       onSuccess({
         firstName: values.name.trim().split(' ')[0],
         business: values.business_name.trim(),
+        referralCodeUsed: response.referralAttribution?.validReferralRecorded
+          ? response.referralAttribution.code
+          : undefined,
       });
     } catch (err: any) {
       setStatus('error');
@@ -557,7 +568,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
           <Check className="w-3.5 h-3.5 text-[#2563eb] shrink-0" strokeWidth={2.4} aria-hidden="true" />
           <span>
             {isFoundingPilot
-              ? '£0 setup fee & £0 monthly management fee for 30 days. Only pay actual AI and phone usage.'
+              ? '€0 setup fee & €0 monthly management fee for 30 days. Only pay actual AI and phone usage.'
               : 'No obligation. No commitment. Just a personalized demo for your business.'}
           </span>
         </p>

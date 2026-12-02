@@ -121,6 +121,57 @@ async function readStreamToString(stream: ReadableStream<Uint8Array>): Promise<s
   return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
 }
 
+export interface LeadReferralAttributionMeta {
+  hasValidReferrer: boolean;
+  referralCodeUsed: string;
+  referrerBusinessName: string;
+  referralStatus: string | null;
+  abuseFlags: string[];
+  attributionNote: string;
+}
+
+const verifiedLeadMetaMap = new WeakMap<object, LeadReferralAttributionMeta>();
+
+export function setVerifiedLeadReferralMeta(req: object, meta: LeadReferralAttributionMeta): void {
+  verifiedLeadMetaMap.set(req, meta);
+}
+
+function normalizeReferralCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+}
+
+function normalizeEmailValue(email: string): string {
+  return (email || '').trim().toLowerCase();
+}
+
+function normalizePhoneDigits(phone: string): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeBusinessKey(name: string): string {
+  return (name || '')
+    .toLowerCase()
+    .replace(/\b(ltd|limited|inc|llc|co|plc|uk|services|group)\b/g, '')
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+}
+
+function normalizeWebsiteHost(site: string): string {
+  const raw = (site || '').trim().toLowerCase();
+  if (!raw) return '';
+  try {
+    const withProto = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    return new URL(withProto).hostname.replace(/^www\./, '');
+  } catch {
+    return raw.replace(/^www\./, '').split('/')[0];
+  }
+}
+
 async function persistBookingToVercelBlob(params: {
   bookingType: 'standard' | 'founding_pilot';
   bookingSource: string;
@@ -136,15 +187,29 @@ async function persistBookingToVercelBlob(params: {
   whenUnanswered: string;
   handles: string[];
   pageUrl: string;
+  refCode: string;
   utm: Record<string, string>;
   referrer: string;
-}): Promise<boolean> {
+}): Promise<{ persisted: boolean; referralAttribution: LeadReferralAttributionMeta }> {
+  const emptyAttr: LeadReferralAttributionMeta = {
+    hasValidReferrer: false,
+    referralCodeUsed: '',
+    referrerBusinessName: '',
+    referralStatus: null,
+    abuseFlags: [],
+    attributionNote: '',
+  };
+
   if (!IS_VERCEL || !hasVercelBlobConfig()) {
-    return false;
+    return { persisted: false, referralAttribution: emptyAttr };
   }
 
   let submissions: any[] = [];
   let events: any[] = [];
+  let pilotParticipants: any[] = [];
+  let referrals: any[] = [];
+  let rewardTransactions: any[] = [];
+  let referralAuditLog: any[] = [];
 
   try {
     let raw = '';
@@ -169,10 +234,18 @@ async function persistBookingToVercelBlob(params: {
       const parsed = JSON.parse(raw);
       submissions = Array.isArray(parsed?.submissions) ? parsed.submissions : [];
       events = Array.isArray(parsed?.events) ? parsed.events : [];
+      pilotParticipants = Array.isArray(parsed?.pilotParticipants) ? parsed.pilotParticipants : [];
+      referrals = Array.isArray(parsed?.referrals) ? parsed.referrals : [];
+      rewardTransactions = Array.isArray(parsed?.rewardTransactions) ? parsed.rewardTransactions : [];
+      referralAuditLog = Array.isArray(parsed?.referralAuditLog) ? parsed.referralAuditLog : [];
     }
   } catch {
     submissions = [];
     events = [];
+    pilotParticipants = [];
+    referrals = [];
+    rewardTransactions = [];
+    referralAuditLog = [];
   }
 
   const normalizedEmail = params.email.trim().toLowerCase();
@@ -188,9 +261,92 @@ async function persistBookingToVercelBlob(params: {
   const utmCampaign = cleanStr(params.utm?.utm_campaign, 120);
   const utmContent = cleanStr(params.utm?.utm_content, 120);
 
+  const cleanCode = isPilot ? normalizeReferralCode(params.refCode) : '';
   const existingIndex = submissions.findIndex(
     (s) => s.resourceId === resourceId && s.email === normalizedEmail
   );
+
+  const referralAttribution: LeadReferralAttributionMeta = { ...emptyAttr };
+  let matchedReferrer: any = null;
+  let abuseFlags: string[] = [];
+
+  if (isPilot && cleanCode) {
+    matchedReferrer = pilotParticipants.find(
+      (p) =>
+        p.referralCode === cleanCode &&
+        p.referralCodeActive &&
+        p.status !== 'rejected' &&
+        p.status !== 'completed'
+    );
+    if (!matchedReferrer) {
+      referralAttribution.attributionNote = 'invalid_or_inactive_code';
+    } else if (existingIndex >= 0 && submissions[existingIndex].referralId) {
+      const prevSub = submissions[existingIndex];
+      referralAttribution.hasValidReferrer = Boolean(prevSub.referredByParticipantId);
+      referralAttribution.referralCodeUsed = prevSub.referralCodeUsed || '';
+      referralAttribution.referrerBusinessName = prevSub.referredByBusiness || '';
+      referralAttribution.attributionNote = 'repeat_submission_preserved';
+    } else {
+      const flagSet = new Set<string>();
+      const normPhone = normalizePhoneDigits(params.phone);
+      const normBiz = normalizeBusinessKey(params.business);
+      const normHost = normalizeWebsiteHost(params.website);
+
+      if (
+        (normalizedEmail && normalizeEmailValue(matchedReferrer.email) === normalizedEmail) ||
+        (normPhone.length >= 7 && normalizePhoneDigits(matchedReferrer.phone) === normPhone) ||
+        (normBiz.length >= 3 && normalizeBusinessKey(matchedReferrer.businessName) === normBiz) ||
+        (normHost && matchedReferrer.website && normalizeWebsiteHost(matchedReferrer.website) === normHost)
+      ) {
+        flagSet.add('self_referral');
+      }
+
+      for (const p of pilotParticipants) {
+        if (p.id === matchedReferrer.id) continue;
+        if (
+          (normalizedEmail && normalizeEmailValue(p.email) === normalizedEmail) ||
+          (normPhone.length >= 7 && normalizePhoneDigits(p.phone) === normPhone) ||
+          (normBiz.length >= 3 && normalizeBusinessKey(p.businessName) === normBiz) ||
+          (normHost && p.website && normalizeWebsiteHost(p.website) === normHost)
+        ) {
+          flagSet.add('existing_client');
+          break;
+        }
+      }
+
+      for (const s of submissions) {
+        if (
+          (normalizedEmail && normalizeEmailValue(s.email) === normalizedEmail) ||
+          (normPhone.length >= 7 && normalizePhoneDigits(s.phone) === normPhone) ||
+          (normBiz.length >= 3 && normalizeBusinessKey(s.company) === normBiz) ||
+          (normHost && s.website && normalizeWebsiteHost(s.website) === normHost)
+        ) {
+          flagSet.add('existing_lead');
+          break;
+        }
+      }
+
+      for (const r of referrals) {
+        if (
+          (normalizedEmail && normalizeEmailValue(r.referredEmail) === normalizedEmail) ||
+          (normPhone.length >= 7 && normalizePhoneDigits(r.referredPhone) === normPhone) ||
+          (normBiz.length >= 3 && normalizeBusinessKey(r.referredBusinessName) === normBiz)
+        ) {
+          flagSet.add('duplicate_referral');
+          break;
+        }
+      }
+
+      abuseFlags = Array.from(flagSet);
+      referralAttribution.hasValidReferrer = true;
+      referralAttribution.referralCodeUsed = matchedReferrer.referralCode;
+      referralAttribution.referrerBusinessName = matchedReferrer.businessName;
+      referralAttribution.abuseFlags = abuseFlags;
+      referralAttribution.referralStatus = abuseFlags.length > 0 ? 'rejected' : 'pending';
+      referralAttribution.attributionNote =
+        abuseFlags.length > 0 ? `flagged:${abuseFlags.join(',')}` : 'valid_referral_pending_review';
+    }
+  }
 
   if (existingIndex >= 0) {
     const prev = submissions[existingIndex];
@@ -210,7 +366,10 @@ async function persistBookingToVercelBlob(params: {
       services: params.services || prev.services || '',
       monthlyCalls: params.monthlyCalls || prev.monthlyCalls || '',
       whenUnanswered: params.whenUnanswered || prev.whenUnanswered || '',
-      handles: params.handles.length > 0 ? params.handles : prev.handles || [],
+      handles:
+        Array.isArray(params.handles) && params.handles.length > 0
+          ? params.handles
+          : prev.handles || [],
       pageUrl: params.pageUrl || prev.pageUrl || '',
       utmSource: prev.utmSource || utmSource,
       utmMedium: prev.utmMedium || utmMedium,
@@ -222,8 +381,70 @@ async function persistBookingToVercelBlob(params: {
       lastRequestedAt: nowIso,
     };
   } else {
+    const subId = `sub_${crypto.randomUUID().replace(/-/g, '')}`;
+    let createdReferralId: string | undefined;
+
+    if (isPilot && matchedReferrer) {
+      const isFlagged = abuseFlags.length > 0;
+      const refId = `ref_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      createdReferralId = refId;
+
+      const referralRecord = {
+        id: refId,
+        referralCode: matchedReferrer.referralCode,
+        referrerParticipantId: matchedReferrer.id,
+        referrerSubmissionId: matchedReferrer.submissionId,
+        referrerBusinessName: matchedReferrer.businessName,
+        referrerContactName: matchedReferrer.contactName,
+        referrerEmail: matchedReferrer.email,
+        referrerPhone: matchedReferrer.phone,
+        referredSubmissionId: subId,
+        referredParticipantId: null,
+        referredBusinessName: params.business || params.name || normalizedEmail,
+        referredContactName: params.name,
+        referredEmail: normalizedEmail,
+        referredPhone: params.phone,
+        referredTrade: params.trade,
+        referralSource: 'founding_pilot_referral_link',
+        status: isFlagged ? 'rejected' : 'pending',
+        pilotEligibility: isFlagged ? 'ineligible' : 'eligible_1_month',
+        referredPilotStartDate: null,
+        referredPilotEndDate: null,
+        applicationDate: nowIso,
+        approvedAt: null,
+        onboardingAt: null,
+        pilotActivationDate: null,
+        successfulReferralDate: null,
+        rejectedAt: isFlagged ? nowIso : null,
+        rejectionReason: isFlagged ? `Automatically flagged: ${abuseFlags.join(', ')}` : '',
+        rewardCredited: false,
+        rewardTransactionId: null,
+        additionalPilotMonthsGranted: 0,
+        additionalPilotDaysGranted: 0,
+        abuseFlags,
+        adminNotes: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      referrals.unshift(referralRecord);
+
+      referralAuditLog.unshift({
+        id: `aud_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+        action: isFlagged ? 'referral_auto_flagged' : 'referral_created',
+        referralId: refId,
+        participantId: matchedReferrer.id,
+        actorEmail: 'system',
+        summary: isFlagged
+          ? `Flagged referral application from ${referralRecord.referredBusinessName} under code ${matchedReferrer.referralCode} (${abuseFlags.join(', ')})`
+          : `Recorded referral application from ${referralRecord.referredBusinessName} under ${matchedReferrer.businessName} (${matchedReferrer.referralCode})`,
+        details: { abuseFlags, referredEmail: normalizedEmail },
+        createdAt: nowIso,
+      });
+      if (referralAuditLog.length > 5000) referralAuditLog = referralAuditLog.slice(0, 5000);
+    }
+
     submissions.unshift({
-      id: `sub_${crypto.randomUUID().replace(/-/g, '')}`,
+      id: subId,
       resourceId,
       resourceSlug,
       resourceTitle,
@@ -242,6 +463,27 @@ async function persistBookingToVercelBlob(params: {
       whenUnanswered: params.whenUnanswered,
       handles: params.handles,
       pageUrl: params.pageUrl,
+      ...(matchedReferrer
+        ? {
+            referralCodeUsed: matchedReferrer.referralCode,
+            referredByParticipantId: matchedReferrer.id,
+            referredBySubmissionId: matchedReferrer.submissionId,
+            referredByBusiness: matchedReferrer.businessName,
+            referralId: createdReferralId,
+            referralSource: 'founding_pilot_referral_link',
+            pilotEligibility: abuseFlags.length > 0 ? 'ineligible' : 'eligible_1_month',
+            referralAttributionNote: referralAttribution.attributionNote,
+          }
+        : isPilot && cleanCode
+        ? {
+            referralAttributionNote: 'invalid_or_inactive_code',
+            pilotEligibility: 'standard_pilot',
+          }
+        : isPilot
+        ? {
+            pilotEligibility: 'standard_pilot',
+          }
+        : {}),
       agreedPrivacy: false,
       consentMarketing: false,
       consentTimestamp: nowIso,
@@ -277,7 +519,18 @@ async function persistBookingToVercelBlob(params: {
     events = events.slice(-50000);
   }
 
-  const payload = JSON.stringify({ submissions, events }, null, 2);
+  const payload = JSON.stringify(
+    {
+      submissions,
+      events,
+      pilotParticipants,
+      referrals,
+      rewardTransactions,
+      referralAuditLog,
+    },
+    null,
+    2
+  );
   try {
     await blobPut(BLOB_LEADS_PATH, payload, {
       access: 'private',
@@ -286,7 +539,7 @@ async function persistBookingToVercelBlob(params: {
       cacheControlMaxAge: 60,
       contentType: 'application/json',
     });
-    return true;
+    return { persisted: true, referralAttribution };
   } catch (err: any) {
     const msg = String(err?.message || '').toLowerCase();
     if (msg.includes('public store') || msg.includes('access must be')) {
@@ -297,10 +550,10 @@ async function persistBookingToVercelBlob(params: {
         cacheControlMaxAge: 60,
         contentType: 'application/json',
       });
-      return true;
+      return { persisted: true, referralAttribution };
     }
     console.error('[lead] Failed to persist booking to Vercel Blob:', err);
-    return false;
+    return { persisted: false, referralAttribution };
   }
 }
 
@@ -452,8 +705,14 @@ export default async function handler(req: any, res: any) {
     return res.status(429).json({ ok: false, error: 'Too many requests' });
   }
 
+  const rawRefCode = validateOptionalStr(body.refCode ?? body.ref, 40);
+  if (rawRefCode === null) {
+    return res.status(400).json({ ok: false, error: 'Invalid request' });
+  }
+  const refCode = isFoundingPilot ? normalizeReferralCode(rawRefCode) : '';
+
   const referrer = cleanStr(req.headers['referer'] || '', 300);
-  const persisted = await persistBookingToVercelBlob({
+  const blobResult = await persistBookingToVercelBlob({
     bookingType,
     bookingSource,
     tag,
@@ -468,9 +727,12 @@ export default async function handler(req: any, res: any) {
     whenUnanswered,
     handles,
     pageUrl,
+    refCode,
     utm,
     referrer,
   });
+  const persisted = blobResult.persisted;
+  const referralAttribution = verifiedLeadMetaMap.get(req) || blobResult.referralAttribution;
 
   const botToken = process.env.TELEGRAM_BOT_TOKEN ? process.env.TELEGRAM_BOT_TOKEN.trim() : '';
   const chatId = process.env.TELEGRAM_CHAT_ID ? process.env.TELEGRAM_CHAT_ID.trim() : '';
@@ -496,13 +758,27 @@ export default async function handler(req: any, res: any) {
 
   const lines: string[] = [
     isFoundingPilot
-      ? '🚀 <b>New 30-Day Founding Pilot Application</b>'
+      ? referralAttribution.hasValidReferrer
+        ? '🤝 <b>New Referred 30-Day Founding Pilot Application</b>'
+        : '🚀 <b>New 30-Day Founding Pilot Application</b>'
       : '🆕 <b>New Standard Booking / Demo Request</b>',
   ];
   lines.push(`<b>Booking Type:</b> ${escapeHtml(bookingType)}`);
   lines.push(`<b>Tag:</b> ${escapeHtml(tag)}`);
   lines.push(`<b>Booking Source:</b> ${escapeHtml(bookingSource)}`);
   lines.push(`<b>Form Location:</b> ${escapeHtml(sourceNameMap[source] || source)}`);
+
+  if (referralAttribution.hasValidReferrer) {
+    lines.push(`<b>Referral Code:</b> <code>${escapeHtml(referralAttribution.referralCodeUsed)}</code>`);
+    lines.push(`<b>Referred By:</b> ${escapeHtml(referralAttribution.referrerBusinessName)}`);
+    if (referralAttribution.abuseFlags.length > 0) {
+      lines.push(`<b>⚠️ Flagged for Review:</b> ${escapeHtml(referralAttribution.abuseFlags.join(', '))}`);
+    } else {
+      lines.push(`<b>Pilot Eligibility:</b> 1-Month Referred Founding Pilot (Pending Approval)`);
+    }
+  } else if (isFoundingPilot && refCode) {
+    lines.push(`<b>Referral Code Entered:</b> ${escapeHtml(refCode)} (Invalid or inactive — standard pilot)`);
+  }
 
   if (name) lines.push(`<b>Name:</b> ${escapeHtml(name)}`);
   if (business) lines.push(`<b>Business:</b> ${escapeHtml(business)}`);
@@ -579,7 +855,9 @@ export default async function handler(req: any, res: any) {
   // Optional Admin Email Notification via Resend
   if (resendKey && emailTo && emailFrom) {
     const subject = isFoundingPilot
-      ? `[Founding Pilot] New application from ${business || name || email}`
+      ? referralAttribution.hasValidReferrer
+        ? `[Referred Pilot] Application from ${business || name || email} (via ${referralAttribution.referrerBusinessName})`
+        : `[Founding Pilot] New application from ${business || name || email}`
       : `[Standard Booking] New demo request from ${business || name || email}`;
 
     const textBody = [
@@ -590,6 +868,14 @@ export default async function handler(req: any, res: any) {
       `Booking Type: ${bookingType}`,
       `Tag: ${tag}`,
       `Booking Source: ${bookingSource}`,
+      referralAttribution.hasValidReferrer
+        ? `Referral Code: ${referralAttribution.referralCodeUsed} (Referred by: ${referralAttribution.referrerBusinessName})`
+        : isFoundingPilot && refCode
+        ? `Referral Code Entered: ${refCode} (Invalid or inactive)`
+        : null,
+      referralAttribution.abuseFlags.length > 0
+        ? `Flagged for Admin Review: ${referralAttribution.abuseFlags.join(', ')}`
+        : null,
       name ? `Name: ${name}` : null,
       business ? `Business: ${business}` : null,
       `Email: ${email}`,
@@ -630,5 +916,18 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  return res.status(200).json({ ok: true, bookingType, tag, source: bookingSource });
+  return res.status(200).json({
+    ok: true,
+    bookingType,
+    tag,
+    source: bookingSource,
+    referralAttribution: isFoundingPilot
+      ? {
+          validReferralRecorded:
+            referralAttribution.hasValidReferrer && referralAttribution.abuseFlags.length === 0,
+          code: referralAttribution.referralCodeUsed,
+          note: referralAttribution.attributionNote,
+        }
+      : undefined,
+  });
 }

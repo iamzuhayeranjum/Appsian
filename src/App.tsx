@@ -30,6 +30,7 @@ import { Analytics } from '@vercel/analytics/react';
 import { usePathname, navigate } from './lib/navigate';
 import { BookingPage } from './components/BookingPage';
 import { FoundingPilotPage } from './components/FoundingPilotPage';
+import { PilotReferralPortalPage } from './components/PilotReferralPortalPage';
 import { AdminPage } from './components/AdminPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { ResourcePublicPage } from './components/ResourcePublicPage';
@@ -55,6 +56,7 @@ export default function App() {
     if (
       pathname === '/booking' ||
       pathname === '/founding-pilot' ||
+      pathname === '/founding-pilot/portal' ||
       pathname === '/admin' ||
       pathname === '/login' ||
       pathname === '/privacy' ||
@@ -108,6 +110,16 @@ export default function App() {
   const handlePlanSelect = (_planName: string) => {
     navigate('/booking');
   };
+
+  // Client Founding Pilot Referral Portal
+  if (pathname === '/founding-pilot/portal') {
+    return (
+      <ErrorBoundary>
+        <PilotReferralPortalPage />
+        <Analytics />
+      </ErrorBoundary>
+    );
+  }
 
   // Dedicated 30-Day Founding Pilot landing page
   if (pathname === '/founding-pilot') {

@@ -2,13 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { track } from '@vercel/analytics';
 import {
+  AlertCircle,
   ArrowRight,
   Check,
   CheckCircle2,
   FileCheck2,
+  Gift,
   Minus,
   Plus,
   ShieldCheck,
+  Sparkles,
   Video,
 } from 'lucide-react';
 import { HeroCurtainBackground } from './HeroCurtainBackground';
@@ -19,6 +22,13 @@ import { Footer } from './Footer';
 import { navigate } from '../lib/navigate';
 import { trackPublicFunnelEvent } from '../lib/resources';
 import { initGlitterTiles } from '../lib/glitterTiles';
+import {
+  clearStoredReferralCode,
+  getStoredReferralCode,
+  normalizeReferralCodeClient,
+  saveStoredReferralCode,
+  validateReferralCodeApi,
+} from '../lib/referral';
 
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const BOOKING_PILOT_URL = '/booking?booking_type=founding_pilot&source=founding_pilot_page';
@@ -118,6 +128,54 @@ const CLIENT_REQUIREMENTS = [
   'Cooperation during testing and feedback.',
 ];
 
+const REFERRAL_REWARD_CARDS = [
+  {
+    tier: 'Refer 1 Business',
+    reward: 'Earn 1 extra month.',
+    total: '60 days total pilot access',
+    detail: '30-day pilot + 1 earned month',
+  },
+  {
+    tier: 'Refer 2 Businesses',
+    reward: 'Earn 2 extra months.',
+    total: '90 days total pilot access',
+    detail: '30-day pilot + 2 earned months',
+  },
+  {
+    tier: 'Refer 3 Businesses',
+    reward: 'Earn 3 extra months.',
+    total: '120 days total pilot access',
+    detail: '30-day pilot + 3 earned months',
+  },
+  {
+    tier: 'Refer More',
+    reward: 'Keep earning one additional month for every successful referral.',
+    total: 'Unlimited pilot extensions',
+    detail: 'No maximum limit (+30 days each)',
+  },
+];
+
+const REFERRAL_HOW_IT_WORKS_STEPS = [
+  {
+    step: 'Step 1',
+    title: 'Step 1 — Share Your Referral Link',
+    description:
+      "Once your Founding Pilot application is approved, you'll receive your personal referral link. Share it with other trade business owners.",
+  },
+  {
+    step: 'Step 2',
+    title: 'Step 2 — They Join the Pilot',
+    description:
+      'When another business applies through your link, their application is connected to your referral. They receive one month of Founding Pilot access, subject to acceptance and onboarding.',
+  },
+  {
+    step: 'Step 3',
+    title: 'Step 3 — You Earn Another Month',
+    description:
+      'Once their AI receptionist is approved and goes live, you receive another month of pilot access. Every additional successful referral earns another month.',
+  },
+];
+
 interface PilotFaqItem {
   id: string;
   question: string;
@@ -190,6 +248,8 @@ export const FoundingPilotPage: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const [activeRefCode, setActiveRefCode] = useState<string>('');
+  const [invalidUrlRefWarning, setInvalidUrlRefWarning] = useState<boolean>(false);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -219,6 +279,33 @@ export const FoundingPilotPage: React.FC = () => {
     window.scrollTo(0, 0);
     initGlitterTiles();
 
+    let cancelled = false;
+    const inspectReferral = async () => {
+      if (typeof window === 'undefined') return;
+      const params = new URLSearchParams(window.location.search);
+      const urlRefRaw = params.get('ref');
+      const storedRef = getStoredReferralCode();
+      const candidate = normalizeReferralCodeClient(urlRefRaw || storedRef);
+      if (!candidate) return;
+
+      const result = await validateReferralCodeApi(candidate);
+      if (cancelled) return;
+      if (result.valid && result.code) {
+        saveStoredReferralCode(result.code);
+        setActiveRefCode(result.code);
+        setInvalidUrlRefWarning(false);
+      } else if (urlRefRaw && urlRefRaw.trim()) {
+        // Explicit invalid/inactive referral parameter in URL
+        clearStoredReferralCode();
+        setActiveRefCode('');
+        setInvalidUrlRefWarning(true);
+      } else if (storedRef) {
+        clearStoredReferralCode();
+        setActiveRefCode('');
+      }
+    };
+    inspectReferral();
+
     const prevTitle = document.title;
     const descEl = document.querySelector('meta[name="description"]');
     const prevDesc = descEl?.getAttribute('content') || '';
@@ -239,6 +326,7 @@ export const FoundingPilotPage: React.FC = () => {
     trackPublicFunnelEvent({ page: 'founding-pilot', eventType: 'view' });
 
     return () => {
+      cancelled = true;
       document.title = prevTitle;
       if (descEl && prevDesc) {
         descEl.setAttribute('content', prevDesc);
@@ -257,7 +345,10 @@ export const FoundingPilotPage: React.FC = () => {
       eventType: 'cta_click',
       location,
     });
-    navigate(BOOKING_PILOT_URL);
+    const targetUrl = activeRefCode
+      ? `${BOOKING_PILOT_URL}&ref=${encodeURIComponent(activeRefCode)}`
+      : BOOKING_PILOT_URL;
+    navigate(targetUrl);
   };
 
   const scrollToSection = (id: string) => {
@@ -355,6 +446,16 @@ export const FoundingPilotPage: React.FC = () => {
               How It Works
             </a>
             <a
+              href="#pilot-referrals"
+              onClick={(e) => {
+                e.preventDefault();
+                scrollToSection('pilot-referrals');
+              }}
+              className="header-nav-link whitespace-nowrap shrink-0"
+            >
+              Referral Rewards
+            </a>
+            <a
               href="#pilot-pricing"
               onClick={(e) => {
                 e.preventDefault();
@@ -433,6 +534,13 @@ export const FoundingPilotPage: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => scrollToSection('pilot-referrals')}
+                className="min-h-[44px] flex items-center text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
+              >
+                Referral Rewards
+              </button>
+              <button
+                type="button"
                 onClick={() => scrollToSection('pilot-pricing')}
                 className="min-h-[44px] flex items-center text-left px-4 py-2.5 rounded-[10px] text-[14.5px] font-medium text-[#0b1530] hover:bg-slate-50 cursor-pointer"
               >
@@ -469,6 +577,34 @@ export const FoundingPilotPage: React.FC = () => {
         <HeroCurtainBackground flip />
 
         <div className="relative z-10 w-full max-w-[1180px] mx-auto">
+          {activeRefCode && (
+            <div className="mb-6 rounded-[16px] bg-white/92 backdrop-blur-md border border-[#bbf7d0] px-4 sm:px-5 py-3 shadow-[0_10px_28px_-14px_rgba(15,122,90,0.2)] flex items-start sm:items-center gap-3 text-left">
+              <span className="w-7 h-7 rounded-[9px] bg-[#E8FAF1] text-[#0f7a5a] flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+                <Gift className="w-4 h-4" />
+              </span>
+              <p className="text-[13px] sm:text-[13.5px] leading-snug text-[#0b1530]">
+                <strong className="text-[#0f7a5a]">
+                  Referral Invitation Applied ({activeRefCode}):
+                </strong>{' '}
+                You&apos;re invited to the Founding Pilot — includes 1 month of pilot access (€0
+                setup fee &amp; €0 monthly management fee; actual AI and phone usage remains
+                payable).
+              </p>
+            </div>
+          )}
+
+          {!activeRefCode && invalidUrlRefWarning && (
+            <div className="mb-6 rounded-[16px] bg-white/90 backdrop-blur-md border border-amber-200 px-4 sm:px-5 py-3 flex items-start sm:items-center gap-3 text-left">
+              <span className="w-7 h-7 rounded-[9px] bg-amber-50 text-amber-700 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+                <AlertCircle className="w-4 h-4" />
+              </span>
+              <p className="text-[13px] sm:text-[13.5px] leading-snug text-[#475569]">
+                That referral link is invalid or no longer active — you can still apply for the
+                standard 30-day Founding Pilot below.
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-[1.12fr_0.88fr] gap-8 sm:gap-10 lg:gap-12 items-center">
             {/* LEFT: Offer Proposition + Primary CTA */}
             <motion.div
@@ -773,6 +909,206 @@ export const FoundingPilotPage: React.FC = () => {
                 <p className="text-[14.5px] sm:text-[15.5px] font-medium leading-[1.55] text-[#0b1530]">{item}</p>
               </div>
             ))}
+          </div>
+        </div>
+      </section>
+
+      {/* =================================================================
+          SECTION 4B: REFERRAL REWARDS PROGRAM
+         ================================================================= */}
+      <section id="pilot-referrals" className="w-full pb-12 sm:pb-16 md:pb-24 px-4 sm:px-6">
+        <div className="max-w-[1180px] mx-auto bg-white rounded-[24px] md:rounded-[40px] border border-[rgba(11,21,48,0.07)] px-4 sm:px-10 md:px-14 py-10 sm:py-14 md:py-20 shadow-[0_12px_40px_-20px_rgba(11,21,48,0.06)]">
+          {/* Header */}
+          <div className="max-w-[700px] mx-auto text-center">
+            <SectionTag label="Referral Rewards" icon="sparkles" className="mb-4 sm:mb-5" />
+            <h2 className="font-display font-semibold text-[clamp(26px,6.8vw,38px)] md:text-[clamp(34px,3.8vw,48px)] leading-[1.08] tracking-[-0.03em] text-[#0b1530] text-balance">
+              Get More Time. Help Another Business Too.
+            </h2>
+            <p className="mt-4 text-[15px] sm:text-[16.5px] leading-[1.65] text-[#4B5563]">
+              Know another trade business that misses customer calls? Refer them to Appsian AI.
+              When they join the Founding Pilot and their AI receptionist goes live, you&apos;ll
+              earn another month of pilot access.
+            </p>
+            <p className="mt-2.5 text-[15px] sm:text-[16px] leading-[1.6] font-medium text-[#0b1530]">
+              And the business you refer gets one month of pilot access too.
+            </p>
+            <p className="mt-2.5 text-[13px] sm:text-[13.5px] leading-[1.55] text-[#64748b]">
+              Referred businesses receive the same Founding Pilot terms: €0 initial setup fee and
+              €0 monthly management fee — only actual AI and phone/telephony usage costs are
+              payable.
+            </p>
+          </div>
+
+          {/* Key Rule Highlight + Cumulative Visual Timeline */}
+          <div className="mt-8 sm:mt-10 rounded-[20px] sm:rounded-[24px] bg-[#F8FAFC] border border-[#E2E8F0] p-5 sm:p-7 text-left">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-[#E2E8F0]">
+              <div className="flex items-start gap-3.5">
+                <div className="w-10 h-10 rounded-[12px] bg-[#E8FAF1] border border-[#bbf7d0] text-[#0f7a5a] flex items-center justify-center shrink-0 mt-0.5">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-semibold text-[18px] sm:text-[21px] text-[#0b1530] tracking-[-0.02em]">
+                    1 Successful Referral = 1 Extra Month of Pilot Access
+                  </h3>
+                  <p className="mt-1 text-[14px] text-[#4B5563]">
+                    No referral limit. Every successful referral adds another month to your pilot.
+                  </p>
+                </div>
+              </div>
+              <span className="self-start lg:self-center px-3 py-1 rounded-[10px] bg-[#E8FAF1] border border-[#bbf7d0] text-[#0f7a5a] text-[12px] font-semibold whitespace-nowrap shrink-0">
+                Rewards Stack Automatically
+              </span>
+            </div>
+
+            {/* Accumulation progression strip */}
+            <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+              <div className="rounded-[12px] bg-white border border-[#E2E8F0] px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#64748b] block">
+                  Base Pilot
+                </span>
+                <span className="text-[15px] font-bold text-[#0b1530] tabular-nums">30 days</span>
+              </div>
+              <div className="rounded-[12px] bg-white border border-[#BFDBFE] px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#2563eb] block">
+                  After 1 Referral
+                </span>
+                <span className="text-[15px] font-bold text-[#0b1530] tabular-nums">
+                  60 days total
+                </span>
+              </div>
+              <div className="rounded-[12px] bg-white border border-[#BFDBFE] px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#2563eb] block">
+                  After 2 Referrals
+                </span>
+                <span className="text-[15px] font-bold text-[#0b1530] tabular-nums">
+                  90 days total
+                </span>
+              </div>
+              <div className="rounded-[12px] bg-[#EEF4FF] border border-[#93C5FD] px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#1d4ed8] block">
+                  After 3+ Referrals
+                </span>
+                <span className="text-[15px] font-bold text-[#1d4ed8] tabular-nums">
+                  120+ days (+30d each)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* 4 Visual Reward Cards */}
+          <div className="mt-6 sm:mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-left">
+            {REFERRAL_REWARD_CARDS.map((card, idx) => (
+              <div
+                key={card.tier}
+                className={`rounded-[20px] p-5 sm:p-6 border flex flex-col justify-between transition-shadow ${
+                  idx === 3
+                    ? 'bg-[#0b1530] text-white border-[#0b1530] shadow-[0_14px_34px_-18px_rgba(11,21,48,0.45)]'
+                    : 'bg-[#F8FAFC] text-[#0b1530] border-[#E2E8F0]'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span
+                      className={`text-[12px] font-semibold uppercase tracking-[0.06em] ${
+                        idx === 3 ? 'text-[#6eedc2]' : 'text-[#2563eb]'
+                      }`}
+                    >
+                      {idx < 3 ? `Tier 0${idx + 1}` : 'Unlimited'}
+                    </span>
+                    <span
+                      className={`text-[12px] font-semibold tabular-nums px-2 py-0.5 rounded-[7px] ${
+                        idx === 3
+                          ? 'bg-white/10 text-[#6eedc2]'
+                          : 'bg-[#E8FAF1] text-[#0f7a5a]'
+                      }`}
+                    >
+                      {idx < 3 ? `+${idx + 1} mo` : '+1 mo / each'}
+                    </span>
+                  </div>
+                  <h3
+                    className={`font-display font-semibold text-[18px] sm:text-[19px] tracking-[-0.02em] ${
+                      idx === 3 ? 'text-white' : 'text-[#0b1530]'
+                    }`}
+                  >
+                    {card.tier}
+                  </h3>
+                  <p
+                    className={`mt-2 text-[14px] sm:text-[14.5px] leading-[1.55] font-medium ${
+                      idx === 3 ? 'text-white/90' : 'text-[#334155]'
+                    }`}
+                  >
+                    {card.reward}
+                  </p>
+                </div>
+
+                <div
+                  className={`mt-4 pt-3.5 border-t text-[12.5px] ${
+                    idx === 3
+                      ? 'border-white/15 text-white/75'
+                      : 'border-[#E2E8F0] text-[#64748b]'
+                  }`}
+                >
+                  <strong className={idx === 3 ? 'text-white' : 'text-[#0b1530]'}>
+                    {card.total}
+                  </strong>
+                  <span className="block mt-0.5 text-[12px]">{card.detail}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* How It Works — 3 Steps */}
+          <div className="mt-10 sm:mt-12 pt-8 sm:pt-10 border-t border-[#EEF1F7] text-left">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
+              <div>
+                <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#2563eb]">
+                  Simple 3-Step Process
+                </p>
+                <h3 className="mt-1 font-display font-semibold text-[22px] sm:text-[26px] text-[#0b1530] tracking-[-0.025em]">
+                  How Founding Pilot Referrals Work
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/founding-pilot/portal')}
+                className="text-[13.5px] font-semibold text-[#2563eb] hover:text-[#1d4ed8] inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
+              >
+                <span>Already approved? Open your Referral Portal</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+              {REFERRAL_HOW_IT_WORKS_STEPS.map((item, idx) => (
+                <div
+                  key={item.title}
+                  className="rounded-[18px] bg-[#F8FAFC] border border-[#E2E8F0] p-5 sm:p-6 flex flex-col justify-between"
+                >
+                  <div>
+                    <span className="inline-flex items-center justify-center w-8 h-8 rounded-[10px] bg-[#EEF4FF] text-[#1d4ed8] font-display font-semibold text-[13px] tabular-nums mb-3.5">
+                      0{idx + 1}
+                    </span>
+                    <h4 className="font-display font-semibold text-[17px] sm:text-[18px] text-[#0b1530] leading-snug">
+                      {item.title}
+                    </h4>
+                    <p className="mt-2 text-[14px] leading-[1.6] text-[#4B5563]">
+                      {item.description}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-8 sm:mt-10 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => handleContinueToBooking('referral_section')}
+              className="btn-premium btn-premium--blue btn-glitter group w-full sm:w-auto h-[50px] px-7 rounded-[14px] text-[15px] font-semibold text-white cursor-pointer inline-flex items-center justify-center gap-2 shadow-[0_14px_34px_-14px_rgba(37,99,235,0.45)]"
+            >
+              <span>Continue to Booking</span>
+              <ArrowRight className="btn-arrow w-4 h-4 text-white" strokeWidth={2.2} />
+            </button>
           </div>
         </div>
       </section>

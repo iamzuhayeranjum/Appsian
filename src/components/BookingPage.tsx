@@ -1,14 +1,26 @@
 import React, { useState, useEffect } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { ChevronRight, CheckCircle2, Check, ArrowRight } from 'lucide-react';
+import { ChevronRight, CheckCircle2, Check, ArrowRight, Gift, AlertCircle } from 'lucide-react';
 import { BookingForm } from './BookingForm';
 import { HeroCurtainBackground } from './HeroCurtainBackground';
 import { navigate } from '../lib/navigate';
+import {
+  clearStoredReferralCode,
+  getStoredReferralCode,
+  normalizeReferralCodeClient,
+  saveStoredReferralCode,
+  validateReferralCodeApi,
+} from '../lib/referral';
 
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 export const BookingPage: React.FC = () => {
-  const [submittedInfo, setSubmittedInfo] = useState<{ firstName: string; business: string } | null>(null);
+  const [submittedInfo, setSubmittedInfo] = useState<{
+    firstName: string;
+    business: string;
+    referredByBusiness?: string;
+    referralCodeUsed?: string;
+  } | null>(null);
   const [bookingContext, setBookingContext] = useState<{
     bookingType: 'standard' | 'founding_pilot';
     bookingSource: string;
@@ -20,11 +32,14 @@ export const BookingPage: React.FC = () => {
       bookingSource: (q.get('source') || '').trim() || (isPilot ? 'founding_pilot_page' : 'booking_page'),
     };
   });
+  const [activeRefCode, setActiveRefCode] = useState<string>('');
+  const [invalidUrlRef, setInvalidUrlRef] = useState<boolean>(false);
   const reduceMotion = useReducedMotion();
 
   const isFoundingPilot = bookingContext.bookingType === 'founding_pilot';
 
   useEffect(() => {
+    let cancelled = false;
     if (typeof window !== 'undefined') {
       const q = new URLSearchParams(window.location.search);
       const isPilot = q.get('booking_type') === 'founding_pilot';
@@ -32,8 +47,37 @@ export const BookingPage: React.FC = () => {
         bookingType: isPilot ? 'founding_pilot' : 'standard',
         bookingSource: (q.get('source') || '').trim() || (isPilot ? 'founding_pilot_page' : 'booking_page'),
       });
+
+      if (isPilot) {
+        const urlRefRaw = q.get('ref');
+        const storedRef = getStoredReferralCode();
+        const candidate = normalizeReferralCodeClient(urlRefRaw || storedRef);
+        if (candidate) {
+          validateReferralCodeApi(candidate).then((res) => {
+            if (cancelled) return;
+            if (res.valid && res.code) {
+              saveStoredReferralCode(res.code);
+              setActiveRefCode(res.code);
+              setInvalidUrlRef(false);
+            } else if (urlRefRaw && urlRefRaw.trim()) {
+              clearStoredReferralCode();
+              setActiveRefCode('');
+              setInvalidUrlRef(true);
+            } else if (storedRef) {
+              clearStoredReferralCode();
+              setActiveRefCode('');
+            }
+          });
+        }
+      } else {
+        setActiveRefCode('');
+        setInvalidUrlRef(false);
+      }
     }
     window.scrollTo(0, 0);
+    return () => {
+      cancelled = true;
+    };
   }, [submittedInfo]);
 
   // Reusable simplified 3-step explainer card that expands to fill the column
@@ -112,7 +156,7 @@ export const BookingPage: React.FC = () => {
               </h4>
               <p className="text-[12.5px] text-white/80 mt-1 leading-snug">
                 {isFoundingPilot
-                  ? '£0 setup & £0 monthly management fee. No automatic subscription afterwards.'
+                  ? '€0 setup & €0 monthly management fee. No automatic subscription afterwards.'
                   : "Forward your calls whenever you're ready."}
               </p>
             </div>
@@ -285,8 +329,29 @@ export const BookingPage: React.FC = () => {
 
               {/* Subtle Founding Pilot Contextual Notice */}
               {isFoundingPilot && (
-                <div className="mt-3.5 rounded-[12px] bg-[#EEF4FF] border border-[#D4E2FF] px-3.5 py-2.5 text-[13px] font-medium text-[#1e3a8a]">
-                  You&apos;re applying for the Appsian AI Founding Pilot.
+                <div className="mt-3.5 space-y-2.5">
+                  <div className="rounded-[12px] bg-[#EEF4FF] border border-[#D4E2FF] px-3.5 py-2.5 text-[13px] font-medium text-[#1e3a8a]">
+                    You&apos;re applying for the Appsian AI Founding Pilot.
+                  </div>
+                  {activeRefCode && (
+                    <div className="rounded-[12px] bg-[#E8FAF1] border border-[#A7F3D0] px-3.5 py-2.5 text-[12.5px] leading-snug text-[#065F46] flex items-start gap-2">
+                      <Gift className="w-4 h-4 text-[#0f7a5a] shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Referral Code Applied ({activeRefCode}):</strong> Your application is
+                        connected to a Founding Pilot referral and includes 1 month of Founding Pilot
+                        access upon approval (actual AI &amp; phone usage applies).
+                      </span>
+                    </div>
+                  )}
+                  {!activeRefCode && invalidUrlRef && (
+                    <div className="rounded-[12px] bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-[12.5px] leading-snug text-amber-900 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <span>
+                        That referral code is invalid or inactive. You can still submit your
+                        standard Founding Pilot application below.
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -311,7 +376,7 @@ export const BookingPage: React.FC = () => {
                   <CheckCircle2 className="w-[18px] h-[18px] text-[#2563eb] shrink-0" strokeWidth={1.75} aria-hidden="true" />
                   <span className="text-[13.5px] text-[#475569] leading-[1.5]">
                     {isFoundingPilot
-                      ? '£0 initial setup fee · £0 monthly management fee for 30 days'
+                      ? '€0 initial setup fee · €0 monthly management fee for 30 days'
                       : '100% free personalized demo · No credit card required'}
                   </span>
                 </div>
@@ -346,6 +411,7 @@ export const BookingPage: React.FC = () => {
                   onSuccess={(info) => setSubmittedInfo(info)}
                   bookingType={bookingContext.bookingType}
                   bookingSource={bookingContext.bookingSource}
+                  refCode={activeRefCode}
                 />
               ) : (
                 /* Success Celebration Panel */
@@ -365,6 +431,17 @@ export const BookingPage: React.FC = () => {
                       ? `We received your 30-Day Founding Pilot details${submittedInfo.business ? ` for ${submittedInfo.business}` : ''}. We'll reach out shortly for discovery and to review exact AI and phone usage rates.`
                       : `We received your details${submittedInfo.business ? ` for ${submittedInfo.business}` : ''}. Our team is configuring your custom AI receptionist demo now.`}
                   </p>
+
+                  {isFoundingPilot && submittedInfo.referralCodeUsed && (
+                    <div className="mt-4 p-3.5 rounded-[14px] bg-[#E8FAF1] border border-[#A7F3D0] text-left max-w-[420px] w-full flex items-start gap-2.5">
+                      <Gift className="w-4 h-4 text-[#0f7a5a] shrink-0 mt-0.5" />
+                      <p className="text-[12.5px] text-[#065F46] leading-relaxed">
+                        <strong>Referral attribution saved ({submittedInfo.referralCodeUsed}):</strong>{' '}
+                        Your application has been linked to your Founding Pilot referral for 1 month
+                        of pilot access once approved (€0 setup &amp; management; actual usage applies).
+                      </p>
+                    </div>
+                  )}
 
                   <div className="mt-6 p-4 rounded-[16px] bg-[#f5f8ff] border border-[#dce8ff] text-left max-w-[420px] w-full">
                     <span className="text-[12px] font-semibold text-[#1d4ed8] uppercase tracking-wider block">

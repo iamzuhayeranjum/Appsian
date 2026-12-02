@@ -18,6 +18,7 @@ export interface BookingPayload {
   bookingType?: 'standard' | 'founding_pilot';
   bookingSource?: string;
   tag?: string;
+  refCode?: string;
   hp?: string;
 }
 
@@ -30,6 +31,7 @@ export async function submitBooking(
       bookingType: payload.bookingType,
       bookingSource: payload.bookingSource,
       tag: payload.tag,
+      refCode: payload.refCode,
       name: payload.name,
       business: payload.business_name,
       email: payload.email,

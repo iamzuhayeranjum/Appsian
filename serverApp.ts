@@ -7,21 +7,31 @@ import { del as blobDel, get as blobGet, list as blobList, put as blobPut } from
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
-import leadHandler from './api/lead.ts';
+import leadHandler, { setVerifiedLeadReferralMeta } from './api/lead.ts';
 import {
+  activatePilotParticipant,
+  approvePilotSubmission,
   buildSubmissionsCsv,
   checkResourceSubmitRateLimit,
   cleanUtmField,
+  confirmSuccessfulReferralAndCredit,
   deleteSubmissionById,
+  getAdminReferralsDashboard,
   getAnalyticsSummary,
+  getClientReferralPortalByToken,
   isBotUserAgent,
   listSubmissions,
   markSubmissionsSeen,
   recordAnonymousEvent,
   recordAnonymousView,
+  resolveReferralDispute,
+  revokeReferralReward,
   sendResourceLeadNotifications,
+  toggleParticipantReferralCode,
+  updateReferralLifecycleStatus,
   upsertBookingSubmission,
   upsertSubmissionAndLogDownloads,
+  validatePublicReferralCode,
 } from './serverStore.ts';
 
 export const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
@@ -802,11 +812,23 @@ export function mountResourceBackendRoutes(
       : [];
     const utm = body.utm && typeof body.utm === 'object' ? body.utm : {};
 
+    const rawRefCode = typeof (body.refCode ?? body.ref) === 'string' ? String(body.refCode ?? body.ref).trim().slice(0, 40) : '';
+    let localAttribution:
+      | {
+          hasValidReferrer: boolean;
+          referralCodeUsed: string;
+          referrerBusinessName: string;
+          referralStatus: string | null;
+          abuseFlags: string[];
+          attributionNote: string;
+        }
+      | undefined;
+
     // In local Express/Node mode, persist directly into .private_data/leads_store.json.
     // On Vercel, leadHandler persists directly into appsian-private/leads_store.json.
     if (!IS_VERCEL) {
       try {
-        await upsertBookingSubmission({
+        const result = await upsertBookingSubmission({
           bookingType,
           bookingSource,
           tag,
@@ -821,12 +843,15 @@ export function mountResourceBackendRoutes(
           whenUnanswered: cleanUtmField(body.whenUnanswered, 500),
           handles,
           pageUrl: cleanUtmField(body.pageUrl, 300),
+          refCode: rawRefCode,
           utmSource: cleanUtmField(utm.utm_source),
           utmMedium: cleanUtmField(utm.utm_medium),
           utmCampaign: cleanUtmField(utm.utm_campaign),
           utmContent: cleanUtmField(utm.utm_content),
           referrer: cleanUtmField(req.headers['referer'] || '', 300),
         });
+        localAttribution = result.referralAttribution;
+        setVerifiedLeadReferralMeta(req, result.referralAttribution);
       } catch (err) {
         console.error('[lead] Failed to persist local booking submission:', err);
       }
@@ -842,7 +867,22 @@ export function mountResourceBackendRoutes(
       return;
     }
 
-    return res.status(200).json({ ok: true, devMode: true, bookingType, tag, source: bookingSource });
+    return res.status(200).json({
+      ok: true,
+      devMode: true,
+      bookingType,
+      tag,
+      source: bookingSource,
+      referralAttribution:
+        isFoundingPilot && localAttribution
+          ? {
+              validReferralRecorded:
+                localAttribution.hasValidReferrer && localAttribution.abuseFlags.length === 0,
+              code: localAttribution.referralCodeUsed,
+              note: localAttribution.attributionNote,
+            }
+          : undefined,
+    });
   });
 
   // Public funnel tracking for /founding-pilot views and CTA clicks
@@ -875,6 +915,25 @@ export function mountResourceBackendRoutes(
     });
 
     return res.status(200).json({ ok: true, ...result });
+  });
+
+  // Public referral code validation (strictly zero PII returned)
+  app.get('/api/public/referral/validate', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = String(req.query.code || '').trim();
+    const result = await validatePublicReferralCode(code);
+    return res.status(200).json({ ok: true, ...result });
+  });
+
+  // Public accountless client referral progress portal (token-gated)
+  app.get('/api/public/referral/portal', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = String(req.query.token || '').trim();
+    const result = await getClientReferralPortalByToken(token);
+    if (!result.found || !result.portal) {
+      return res.status(404).json({ ok: false, error: 'Referral portal link not found or invalid.' });
+    }
+    return res.status(200).json({ ok: true, portal: result.portal });
   });
 
   // ---------------- PUBLIC RESOURCE ENDPOINTS ----------------
@@ -1419,6 +1478,192 @@ export function mountResourceBackendRoutes(
         `attachment; filename="appsian-leads-${new Date().toISOString().slice(0, 10)}.csv"`
       );
       return res.status(200).send(csv);
+    }
+  );
+
+  // ---------------- ADMIN FOUNDING PILOT REFERRAL ENDPOINTS ----------------
+
+  app.get(
+    '/api/admin/referrals',
+    requireAdminAuth,
+    async (_req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const data = await getAdminReferralsDashboard();
+      return res.status(200).json({ ok: true, ...data });
+    }
+  );
+
+  app.post(
+    '/api/admin/referrals/participants/approve',
+    requireAdminAuth,
+    express.json({ limit: '20kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const submissionId = String(req.body?.submissionId || '').trim();
+        if (!/^sub_[a-f0-9]{16,64}$/.test(submissionId)) {
+          return res.status(400).json({ ok: false, error: 'Invalid submission ID.' });
+        }
+        const activateImmediately = req.body?.activateImmediately === true;
+        const startDate =
+          typeof req.body?.startDate === 'string' ? req.body.startDate.trim() : undefined;
+        const result = await approvePilotSubmission({
+          submissionId,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+          activateImmediately,
+          startDate,
+          origin: getRequestOrigin(req),
+        });
+        return res.status(200).json({ ok: true, ...result });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to approve pilot application.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/referrals/participants/:id/activate',
+    requireAdminAuth,
+    express.json({ limit: '10kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const participantId = String(req.params.id || '').trim();
+        const startDate =
+          typeof req.body?.startDate === 'string' ? req.body.startDate.trim() : undefined;
+        const participant = await activatePilotParticipant({
+          participantId,
+          startDate,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, participant });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to activate participant.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/referrals/participants/:id/toggle-code',
+    requireAdminAuth,
+    express.json({ limit: '10kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const participantId = String(req.params.id || '').trim();
+        const active = Boolean(req.body?.active);
+        const participant = await toggleParticipantReferralCode({
+          participantId,
+          active,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, participant });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to update referral code.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/referrals/:id/status',
+    requireAdminAuth,
+    express.json({ limit: '20kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const referralId = String(req.params.id || '').trim();
+        const status = String(req.body?.status || '').trim();
+        if (!['approved', 'onboarding', 'active', 'rejected'].includes(status)) {
+          return res.status(400).json({ ok: false, error: 'Unsupported referral status transition.' });
+        }
+        const rejectionReason =
+          typeof req.body?.rejectionReason === 'string' ? req.body.rejectionReason : undefined;
+        const startDate =
+          typeof req.body?.startDate === 'string' ? req.body.startDate.trim() : undefined;
+        const result = await updateReferralLifecycleStatus({
+          referralId,
+          status: status as 'approved' | 'onboarding' | 'active' | 'rejected',
+          rejectionReason,
+          startDate,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+          origin: getRequestOrigin(req),
+        });
+        return res.status(200).json({ ok: true, ...result });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to update referral status.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/referrals/:id/confirm',
+    requireAdminAuth,
+    express.json({ limit: '10kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const referralId = String(req.params.id || '').trim();
+        const startDateIfNotLive =
+          typeof req.body?.startDateIfNotLive === 'string'
+            ? req.body.startDateIfNotLive.trim()
+            : undefined;
+        const result = await confirmSuccessfulReferralAndCredit({
+          referralId,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+          startDateIfNotLive,
+          origin: getRequestOrigin(req),
+        });
+        return res.status(200).json({ ok: true, ...result });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to confirm successful referral.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/referrals/:id/revoke',
+    requireAdminAuth,
+    express.json({ limit: '10kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const referralId = String(req.params.id || '').trim();
+        const reason = String(req.body?.reason || '').trim();
+        const result = await revokeReferralReward({
+          referralId,
+          reason,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, ...result });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to revoke reward.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/referrals/:id/resolve',
+    requireAdminAuth,
+    express.json({ limit: '10kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const referralId = String(req.params.id || '').trim();
+        const resolution = String(req.body?.resolution || '').trim();
+        if (resolution !== 'clear_to_pending' && resolution !== 'confirm_reject') {
+          return res.status(400).json({ ok: false, error: 'Invalid dispute resolution.' });
+        }
+        const note = String(req.body?.note || '').trim();
+        const referral = await resolveReferralDispute({
+          referralId,
+          resolution,
+          note,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, referral });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to resolve dispute.' });
+      }
     }
   );
 
