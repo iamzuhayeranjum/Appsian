@@ -33,6 +33,23 @@ import {
   upsertSubmissionAndLogDownloads,
   validatePublicReferralCode,
 } from './serverStore.ts';
+import {
+  ALLOWED_DEMO_EVENT_TYPES,
+  checkDemoEventRateLimit,
+  createVoiceDemo,
+  deleteVoiceDemo,
+  getAdminPreviewVoiceDemoBySlug,
+  getAdminVoiceDemoById,
+  getPublicVoiceDemoBySlug,
+  listAdminVoiceDemos,
+  publishVoiceDemo,
+  recordPublicVoiceDemoEvent,
+  revokeVoiceDemo,
+  unpublishVoiceDemo,
+  updateVoiceDemo,
+  type VoiceDemoEventType,
+  type VoiceDemoProviderId,
+} from './serverDemoStore.ts';
 
 export const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'zuhayer92@gmail.com').trim().toLowerCase();
@@ -1666,6 +1683,311 @@ export function mountResourceBackendRoutes(
       }
     }
   );
+
+  // ---------------- VOICE AGENT DEMO BUILDER ENDPOINTS ----------------
+
+  const DEMO_PAGE_CSP = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com https://c.daily.co",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: mediastream:",
+    "connect-src 'self' https://api.vapi.ai wss://*.vapi.ai https://*.daily.co wss://*.daily.co https://cdn.vapi.ai https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
+    "worker-src 'self' blob:",
+    "frame-src 'self' https://*.daily.co",
+    "object-src 'none'",
+    "base-uri 'self'",
+  ].join('; ');
+
+  // Public Demo Config: GET /api/public/demos/:slug
+  app.get('/api/public/demos/:slug', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const result = await getPublicVoiceDemoBySlug(slug);
+    if (result.available === false) {
+      const status = result.reason === 'revoked' || result.reason === 'expired' ? 410 : 404;
+      return res.status(status).json({
+        ok: false,
+        reason: result.reason,
+        error:
+          result.reason === 'revoked'
+            ? 'This demo link has been revoked.'
+            : result.reason === 'expired'
+            ? 'This demo link has expired.'
+            : 'This demo is not available.',
+      });
+    }
+    return res.status(200).json({ ok: true, demo: result.demo });
+  });
+
+  // Public Demo Event Tracking: POST /api/public/demos/:slug/events
+  app.post(
+    '/api/public/demos/:slug/events',
+    express.json({ limit: '8kb' }),
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      const eventType = String(req.body?.eventType || '').trim() as VoiceDemoEventType;
+      if (!ALLOWED_DEMO_EVENT_TYPES.includes(eventType)) {
+        return res.status(400).json({ ok: false, error: 'Unsupported demo event type.' });
+      }
+      if (isBotUserAgent(req.headers['user-agent'])) {
+        return res.status(200).json({ ok: true, ignored: 'bot' });
+      }
+      const ip = getClientIp(req);
+      if (!checkDemoEventRateLimit(ip, slug, eventType)) {
+        return res.status(429).json({ ok: false, error: 'Too many events recorded.' });
+      }
+      const reasonCode =
+        typeof req.body?.reasonCode === 'string' ? req.body.reasonCode : undefined;
+      const result = await recordPublicVoiceDemoEvent({
+        slug,
+        eventType,
+        reasonCode,
+      });
+      if (!result.recorded) {
+        return res.status(404).json({ ok: false, error: 'Demo unavailable.' });
+      }
+      return res.status(200).json({ ok: true, recorded: true });
+    }
+  );
+
+  // Admin Demo List: GET /api/admin/demos
+  app.get('/api/admin/demos', requireAdminAuth, async (_req: AdminAuthRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const data = await listAdminVoiceDemos();
+      return res.status(200).json({ ok: true, ...data });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Failed to load demos.' });
+    }
+  });
+
+  // Admin Demo Preview (allows admin to preview draft/unpublished demo before publishing)
+  app.get(
+    '/api/admin/demos/preview/:slug',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      const demo = await getAdminPreviewVoiceDemoBySlug(slug);
+      if (!demo) {
+        return res.status(404).json({ ok: false, error: 'Demo not found.' });
+      }
+      return res.status(200).json({ ok: true, demo });
+    }
+  );
+
+  // Admin Demo Detail: GET /api/admin/demos/:id
+  app.get('/api/admin/demos/:id', requireAdminAuth, async (req: AdminAuthRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      const data = await getAdminVoiceDemoById(id);
+      return res.status(200).json({ ok: true, ...data });
+    } catch (err: any) {
+      return res.status(404).json({ ok: false, error: err?.message || 'Demo not found.' });
+    }
+  });
+
+  // Admin Demo Create: POST /api/admin/demos
+  app.post(
+    '/api/admin/demos',
+    requireAdminAuth,
+    express.json({ limit: '30kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const b = req.body || {};
+        const demo = await createVoiceDemo({
+          input: {
+            businessName: String(b.businessName || ''),
+            slug: String(b.slug || ''),
+            headline: typeof b.headline === 'string' ? b.headline : '',
+            provider: (String(b.provider || 'vapi').trim().toLowerCase() as VoiceDemoProviderId) || 'vapi',
+            assistantId: String(b.assistantId || ''),
+            publicApiKey: typeof b.publicApiKey === 'string' ? b.publicApiKey : '',
+            privateApiKey: typeof b.privateApiKey === 'string' ? b.privateApiKey : '',
+            clientId: typeof b.clientId === 'string' ? b.clientId : null,
+            showCta: b.showCta !== false,
+            ctaText: typeof b.ctaText === 'string' ? b.ctaText : '',
+            ctaUrl: typeof b.ctaUrl === 'string' ? b.ctaUrl : '',
+            expiresAt: typeof b.expiresAt === 'string' ? b.expiresAt : null,
+          },
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(201).json({ ok: true, demo });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to create demo.' });
+      }
+    }
+  );
+
+  // Admin Demo Update: PATCH /api/admin/demos/:id
+  app.patch(
+    '/api/admin/demos/:id',
+    requireAdminAuth,
+    express.json({ limit: '30kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const id = String(req.params.id || '').trim();
+        const b = req.body || {};
+        const result = await updateVoiceDemo({
+          id,
+          input: {
+            businessName: String(b.businessName || ''),
+            slug: String(b.slug || ''),
+            headline: typeof b.headline === 'string' ? b.headline : '',
+            provider: (String(b.provider || 'vapi').trim().toLowerCase() as VoiceDemoProviderId) || 'vapi',
+            assistantId: String(b.assistantId || ''),
+            publicApiKey: typeof b.publicApiKey === 'string' ? b.publicApiKey : '',
+            privateApiKey: typeof b.privateApiKey === 'string' ? b.privateApiKey : '',
+            clientId: typeof b.clientId === 'string' ? b.clientId : null,
+            showCta: b.showCta !== false,
+            ctaText: typeof b.ctaText === 'string' ? b.ctaText : '',
+            ctaUrl: typeof b.ctaUrl === 'string' ? b.ctaUrl : '',
+            expiresAt: typeof b.expiresAt === 'string' ? b.expiresAt : null,
+          },
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, ...result });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to update demo.' });
+      }
+    }
+  );
+
+  // Admin Demo Publish / Unpublish / Revoke / Delete
+  app.post(
+    '/api/admin/demos/:id/publish',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const demo = await publishVoiceDemo({
+          id: String(req.params.id || '').trim(),
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, demo });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to publish demo.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/demos/:id/unpublish',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const demo = await unpublishVoiceDemo({
+          id: String(req.params.id || '').trim(),
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, demo });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to unpublish demo.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/demos/:id/revoke',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const demo = await revokeVoiceDemo({
+          id: String(req.params.id || '').trim(),
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, demo });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to revoke demo.' });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/demos/:id',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const deleted = await deleteVoiceDemo({
+          id: String(req.params.id || '').trim(),
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        if (!deleted) {
+          return res.status(404).json({ ok: false, error: 'Demo not found.' });
+        }
+        return res.status(200).json({ ok: true });
+      } catch (err: any) {
+        return res.status(400).json({ ok: false, error: err?.message || 'Failed to delete demo.' });
+      }
+    }
+  );
+
+  // SSR Meta & Security Headers (CSP + Microphone Permissions-Policy) for /demo/:slug
+  app.get('/demo/:slug', async (req: Request, res: Response, next: NextFunction) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    if (slug.includes('.')) return next();
+
+    try {
+      const html = await options.resolveHtmlTemplate(req);
+      if (!html) return next();
+
+      const origin = getRequestOrigin(req);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+      res.setHeader('Content-Security-Policy', DEMO_PAGE_CSP);
+
+      const result = await getPublicVoiceDemoBySlug(slug);
+      if (result.available === false) {
+        const isPreview = String(req.query.preview || '') === '1';
+        const status = isPreview
+          ? 200
+          : result.reason === 'revoked' || result.reason === 'expired'
+          ? 410
+          : 404;
+        const unavailableHtml = injectMetaTagsIntoHtml(html, {
+          title: isPreview ? 'Demo Preview | Appsian' : 'Demo Unavailable | Appsian',
+          description: isPreview
+            ? 'Authenticated admin preview of your personalised Appsian AI voice demo.'
+            : 'This AI voice agent demo is not currently available.',
+          ogTitle: isPreview ? 'Demo Preview | Appsian' : 'Demo Unavailable | Appsian',
+          ogDescription: isPreview
+            ? 'Authenticated admin preview of your personalised Appsian AI voice demo.'
+            : 'This AI voice agent demo is not currently available.',
+          ogImage: '',
+          ogUrl: `${origin}/demo/${encodeURIComponent(slug)}`,
+          noindex: true,
+        });
+        return res.status(status).send(unavailableHtml);
+      }
+
+      const injected = injectMetaTagsIntoHtml(html, {
+        title: `${result.demo.businessName} — Live AI Receptionist Demo | Appsian`,
+        description:
+          result.demo.headline ||
+          `Speak directly with a live AI receptionist tailored for ${result.demo.businessName}.`,
+        ogTitle: `${result.demo.businessName} — Personalised AI Voice Demo`,
+        ogDescription:
+          result.demo.headline ||
+          `Interactive browser voice demo powered by Appsian.`,
+        ogImage: '',
+        ogUrl: `${origin}/demo/${result.demo.slug}`,
+        noindex: true,
+      });
+      return res.status(200).send(injected);
+    } catch (err) {
+      return next(err);
+    }
+  });
 
   // Signed Private File Download Delivery
   app.get('/api/download', async (req: Request, res: Response) => {

@@ -13,6 +13,10 @@
       "destination": "/api/handler?__route=/resources/:slug"
     },
     {
+      "source": "/demo/:slug",
+      "destination": "/api/handler?__route=/demo/:slug"
+    },
+    {
       "source": "/((?!api/|audio/|assets/|logos/|.*\\..*).*)",
       "destination": "/index.html"
     }

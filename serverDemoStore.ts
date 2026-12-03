@@ -1,0 +1,992 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { get as blobGet, list as blobList, put as blobPut } from '@vercel/blob';
+
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const DEMOS_BLOB_PATH = 'appsian-private/demos_store.json';
+
+export type VoiceDemoProviderId = 'vapi' | 'retell' | 'elevenlabs';
+export type VoiceDemoStatus = 'draft' | 'published' | 'unpublished' | 'revoked' | 'expired';
+export type VoiceDemoEventType =
+  | 'page_view'
+  | 'demo_started'
+  | 'demo_completed'
+  | 'contact_clicked'
+  | 'call_failed';
+
+export const ALLOWED_DEMO_PROVIDERS: VoiceDemoProviderId[] = ['vapi', 'retell', 'elevenlabs'];
+export const ALLOWED_DEMO_EVENT_TYPES: VoiceDemoEventType[] = [
+  'page_view',
+  'demo_started',
+  'demo_completed',
+  'contact_clicked',
+  'call_failed',
+];
+
+export const DEFAULT_DEMO_CTA_TEXT = 'Get Your AI Receptionist Like This';
+
+const RESERVED_DEMO_SLUGS = new Set([
+  'admin',
+  'api',
+  'assets',
+  'audio',
+  'book',
+  'booking',
+  'demo',
+  'demos',
+  'favicon',
+  'founding-pilot',
+  'login',
+  'logos',
+  'new',
+  'privacy',
+  'resources',
+  'terms',
+]);
+
+export interface EncryptedSecretPayload {
+  alg: 'aes-256-gcm';
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+export interface DemoPublicConfig {
+  publicApiKey?: string;
+}
+
+export interface VoiceAgentDemoRecord {
+  id: string;
+  businessName: string;
+  slug: string;
+  headline: string;
+  provider: VoiceDemoProviderId;
+  assistantId: string;
+  publicConfig: DemoPublicConfig;
+  secretConfigEncrypted: EncryptedSecretPayload | null;
+  hasSecretConfig: boolean;
+  clientId: string | null;
+  showCta: boolean;
+  ctaText: string;
+  ctaUrl: string;
+  status: VoiceDemoStatus;
+  publishedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VoiceAgentDemoEventRecord {
+  id: string;
+  demoId: string;
+  slug: string;
+  eventType: VoiceDemoEventType;
+  createdAt: string;
+  metadata: {
+    reasonCode?: string;
+    provider?: string;
+  };
+}
+
+export interface VoiceDemoAuditRecord {
+  id: string;
+  demoId: string;
+  action: string;
+  actorEmail: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface DemoAnalyticsCounts {
+  pageViews: number;
+  callsStarted: number;
+  callsCompleted: number;
+  ctaClicks: number;
+  callsFailed: number;
+}
+
+export interface SanitizedAdminDemo extends Omit<VoiceAgentDemoRecord, 'secretConfigEncrypted'> {
+  effectiveStatus: VoiceDemoStatus;
+  analytics: DemoAnalyticsCounts;
+}
+
+export interface PublicVoiceDemoPayload {
+  id: string;
+  businessName: string;
+  slug: string;
+  headline: string;
+  provider: VoiceDemoProviderId;
+  assistantId: string;
+  publicConfig: DemoPublicConfig;
+  showCta: boolean;
+  ctaText: string;
+  ctaUrl: string;
+}
+
+interface DemosStoreData {
+  demos: VoiceAgentDemoRecord[];
+  events: VoiceAgentDemoEventRecord[];
+  auditLog: VoiceDemoAuditRecord[];
+}
+
+function emptyDemosStore(): DemosStoreData {
+  return {
+    demos: [],
+    events: [],
+    auditLog: [],
+  };
+}
+
+function hasVercelBlobConfig(): boolean {
+  return Boolean(
+    (process.env.BLOB_READ_WRITE_TOKEN || '').trim() ||
+      (process.env.BLOB_STORE_ID || '').trim()
+  );
+}
+
+function getLocalDemosStorePath(): { dataDir: string; storePath: string } {
+  const dataDir = path.resolve(process.cwd(), '.private_data');
+  const storePath = path.resolve(dataDir, 'demos_store.json');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  return { dataDir, storePath };
+}
+
+const RUNTIME_FALLBACK_DEMO_KEY = crypto.randomBytes(32);
+
+function deriveEncryptionKey(): Buffer {
+  const explicit = (process.env.DEMO_SECRET_ENCRYPTION_KEY || '').trim();
+  if (explicit) {
+    return crypto.createHash('sha256').update(explicit).digest();
+  }
+  const signedSecret = (process.env.SIGNED_URL_SECRET || '').trim();
+  if (signedSecret) {
+    return crypto
+      .createHmac('sha256', signedSecret)
+      .update('appsian-demo-secrets-v1')
+      .digest();
+  }
+  const blobToken = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+  if (IS_VERCEL && blobToken) {
+    return crypto
+      .createHmac('sha256', blobToken)
+      .update('appsian-demo-secrets-v1')
+      .digest();
+  }
+  return RUNTIME_FALLBACK_DEMO_KEY;
+}
+
+export function encryptDemoSecretConfig(secretObj: Record<string, string>): EncryptedSecretPayload {
+  const key = deriveEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = JSON.stringify(secretObj);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    alg: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ciphertext: encrypted.toString('base64'),
+  };
+}
+
+async function readStreamToString(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
+async function putBlobJson(pathname: string, payload: unknown): Promise<void> {
+  const body = JSON.stringify(payload, null, 2);
+  try {
+    await blobPut(pathname, body, {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 60,
+      contentType: 'application/json',
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('public store') || msg.includes('access must be')) {
+      await blobPut(pathname, body, {
+        access: 'public',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        cacheControlMaxAge: 60,
+        contentType: 'application/json',
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+async function readDemosStore(): Promise<DemosStoreData> {
+  if (IS_VERCEL) {
+    if (!hasVercelBlobConfig()) return emptyDemosStore();
+    try {
+      let raw = '';
+      try {
+        const res = await blobGet(DEMOS_BLOB_PATH, { access: 'private', useCache: false });
+        if (res?.stream) raw = await readStreamToString(res.stream);
+      } catch {
+        try {
+          const res = await blobGet(DEMOS_BLOB_PATH, { access: 'public', useCache: false });
+          if (res?.stream) raw = await readStreamToString(res.stream);
+        } catch {
+          const { blobs } = await blobList({ prefix: DEMOS_BLOB_PATH, limit: 5 });
+          const exact = blobs.find((b) => b.pathname === DEMOS_BLOB_PATH);
+          if (!exact) return emptyDemosStore();
+          const sep = exact.url.includes('?') ? '&' : '?';
+          const res = await fetch(`${exact.url}${sep}t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) raw = await res.text();
+        }
+      }
+      if (!raw) return emptyDemosStore();
+      const parsed = JSON.parse(raw);
+      return {
+        demos: Array.isArray(parsed?.demos) ? parsed.demos : [],
+        events: Array.isArray(parsed?.events) ? parsed.events : [],
+        auditLog: Array.isArray(parsed?.auditLog) ? parsed.auditLog : [],
+      };
+    } catch {
+      return emptyDemosStore();
+    }
+  }
+
+  const { storePath } = getLocalDemosStorePath();
+  if (!fs.existsSync(storePath)) return emptyDemosStore();
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+    return {
+      demos: Array.isArray(parsed?.demos) ? parsed.demos : [],
+      events: Array.isArray(parsed?.events) ? parsed.events : [],
+      auditLog: Array.isArray(parsed?.auditLog) ? parsed.auditLog : [],
+    };
+  } catch {
+    return emptyDemosStore();
+  }
+}
+
+async function writeDemosStore(store: DemosStoreData): Promise<void> {
+  const trimmed: DemosStoreData = {
+    demos: store.demos,
+    events: store.events.slice(0, 50000),
+    auditLog: store.auditLog.slice(0, 2000),
+  };
+
+  if (IS_VERCEL) {
+    if (!hasVercelBlobConfig()) {
+      throw new Error('Vercel Blob storage is not configured.');
+    }
+    await putBlobJson(DEMOS_BLOB_PATH, trimmed);
+    return;
+  }
+
+  const { dataDir, storePath } = getLocalDemosStorePath();
+  const tmpPath = path.resolve(dataDir, `demos_store.${process.pid}.${Date.now()}.tmp`);
+  fs.writeFileSync(tmpPath, JSON.stringify(trimmed, null, 2), 'utf8');
+  fs.renameSync(tmpPath, storePath);
+}
+
+let demoLockQueue: Promise<void> = Promise.resolve();
+
+function withDemoStoreLock<T>(task: () => Promise<T>): Promise<T> {
+  const next = demoLockQueue.then(task, task);
+  demoLockQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+// ---------- Validation & Normalization Helpers ----------
+
+export function slugifyBusinessName(name: string): string {
+  return String(name || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 60);
+}
+
+export function validateDemoSlug(slug: string): string | null {
+  const clean = String(slug || '').trim().toLowerCase();
+  if (!clean) return 'URL slug is required.';
+  if (clean.length < 3 || clean.length > 60) {
+    return 'URL slug must be between 3 and 60 characters.';
+  }
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(clean)) {
+    return 'URL slug may only contain lowercase letters, numbers, and single hyphens.';
+  }
+  if (RESERVED_DEMO_SLUGS.has(clean)) {
+    return `The slug "${clean}" is reserved and cannot be used.`;
+  }
+  return null;
+}
+
+export function validateSafeHttpUrl(raw: string): { valid: boolean; normalized: string; error?: string } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { valid: false, normalized: '', error: 'CTA destination URL is required when CTA is enabled.' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'CTA destination must use http:// or https://.',
+      };
+    }
+    return { valid: true, normalized: parsed.toString() };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'Please enter a valid HTTP or HTTPS URL (e.g. https://appsianai.digital/booking).',
+    };
+  }
+}
+
+export function isDemoExpired(demo: Pick<VoiceAgentDemoRecord, 'status' | 'expiresAt'>): boolean {
+  if (demo.status === 'expired') return true;
+  if (!demo.expiresAt) return false;
+  const ts = Date.parse(demo.expiresAt);
+  if (Number.isNaN(ts)) return false;
+  return ts <= Date.now();
+}
+
+export function getEffectiveDemoStatus(demo: VoiceAgentDemoRecord): VoiceDemoStatus {
+  if (demo.status === 'revoked') return 'revoked';
+  if (demo.status === 'published' && isDemoExpired(demo)) return 'expired';
+  return demo.status;
+}
+
+function appendDemoAudit(
+  store: DemosStoreData,
+  entry: Omit<VoiceDemoAuditRecord, 'id' | 'createdAt'>
+): void {
+  store.auditLog.unshift({
+    id: `daud_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+    ...entry,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+function computeAnalyticsByDemoId(
+  events: VoiceAgentDemoEventRecord[]
+): Map<string, DemoAnalyticsCounts> {
+  const map = new Map<string, DemoAnalyticsCounts>();
+  for (const ev of events) {
+    let counts = map.get(ev.demoId);
+    if (!counts) {
+      counts = {
+        pageViews: 0,
+        callsStarted: 0,
+        callsCompleted: 0,
+        ctaClicks: 0,
+        callsFailed: 0,
+      };
+      map.set(ev.demoId, counts);
+    }
+    if (ev.eventType === 'page_view') counts.pageViews += 1;
+    else if (ev.eventType === 'demo_started') counts.callsStarted += 1;
+    else if (ev.eventType === 'demo_completed') counts.callsCompleted += 1;
+    else if (ev.eventType === 'contact_clicked') counts.ctaClicks += 1;
+    else if (ev.eventType === 'call_failed') counts.callsFailed += 1;
+  }
+  return map;
+}
+
+function sanitizeDemoForAdmin(
+  demo: VoiceAgentDemoRecord,
+  analyticsMap: Map<string, DemoAnalyticsCounts>
+): SanitizedAdminDemo {
+  const { secretConfigEncrypted: _hidden, ...rest } = demo;
+  return {
+    ...rest,
+    effectiveStatus: getEffectiveDemoStatus(demo),
+    analytics: analyticsMap.get(demo.id) || {
+      pageViews: 0,
+      callsStarted: 0,
+      callsCompleted: 0,
+      ctaClicks: 0,
+      callsFailed: 0,
+    },
+  };
+}
+
+function validateProviderFieldsForPublish(demo: VoiceAgentDemoRecord): void {
+  if (!demo.businessName.trim()) {
+    throw new Error('Business name is required before publishing.');
+  }
+  const slugErr = validateDemoSlug(demo.slug);
+  if (slugErr) {
+    throw new Error(slugErr);
+  }
+  if (!demo.assistantId.trim()) {
+    throw new Error('Assistant ID is required before publishing.');
+  }
+  if (demo.provider === 'vapi') {
+    if (!(demo.publicConfig?.publicApiKey || '').trim()) {
+      throw new Error('Vapi Public API Key is required before publishing.');
+    }
+  } else {
+    throw new Error(
+      `Provider "${demo.provider}" browser live-call adapter is not enabled yet. Select Vapi to publish live browser voice demos.`
+    );
+  }
+  if (demo.showCta) {
+    if (!demo.ctaText.trim()) {
+      throw new Error('CTA button text is required when CTA is enabled.');
+    }
+    const urlCheck = validateSafeHttpUrl(demo.ctaUrl);
+    if (!urlCheck.valid) {
+      throw new Error(urlCheck.error || 'Valid HTTP/HTTPS CTA URL is required.');
+    }
+  }
+  if (demo.expiresAt) {
+    const expMs = Date.parse(demo.expiresAt);
+    if (Number.isNaN(expMs)) {
+      throw new Error('Expiry date must be a valid date.');
+    }
+    if (expMs <= Date.now()) {
+      throw new Error('Expiry date must be in the future before publishing.');
+    }
+  }
+}
+
+// ---------- Rate Limiting for Public Demo Events ----------
+
+const demoEventRateWindow = new Map<string, number[]>();
+
+export function checkDemoEventRateLimit(
+  ipAddress: string,
+  slug: string,
+  eventType: VoiceDemoEventType
+): boolean {
+  const now = Date.now();
+  const windowMs = 60 * 1000;
+  const maxRequests = eventType === 'page_view' ? 20 : 30;
+  const key = `${ipAddress || 'unknown'}::${slug}::${eventType}`;
+  const recent = (demoEventRateWindow.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= maxRequests) {
+    demoEventRateWindow.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  demoEventRateWindow.set(key, recent);
+  if (demoEventRateWindow.size > 4000) {
+    for (const [k, list] of demoEventRateWindow.entries()) {
+      if (list.every((ts) => now - ts >= windowMs)) {
+        demoEventRateWindow.delete(k);
+      }
+    }
+  }
+  return true;
+}
+
+// ---------- Admin Operations ----------
+
+export interface CreateOrUpdateDemoInput {
+  businessName: string;
+  slug: string;
+  headline?: string;
+  provider: VoiceDemoProviderId;
+  assistantId: string;
+  publicApiKey?: string;
+  privateApiKey?: string;
+  clientId?: string | null;
+  showCta: boolean;
+  ctaText: string;
+  ctaUrl: string;
+  expiresAt?: string | null;
+}
+
+function normalizeAndValidateInput(
+  input: CreateOrUpdateDemoInput,
+  options: { requireMinimumDraft?: boolean }
+): {
+  businessName: string;
+  slug: string;
+  headline: string;
+  provider: VoiceDemoProviderId;
+  assistantId: string;
+  publicConfig: DemoPublicConfig;
+  privateApiKey: string;
+  clientId: string | null;
+  showCta: boolean;
+  ctaText: string;
+  ctaUrl: string;
+  expiresAt: string | null;
+} {
+  const businessName = String(input.businessName || '').trim().slice(0, 140);
+  if (!businessName) {
+    throw new Error('Business name is required.');
+  }
+
+  const slug = String(input.slug || '').trim().toLowerCase();
+  const slugErr = validateDemoSlug(slug);
+  if (slugErr) {
+    throw new Error(slugErr);
+  }
+
+  const headline = String(input.headline || '').trim().slice(0, 240);
+  const provider = ALLOWED_DEMO_PROVIDERS.includes(input.provider) ? input.provider : 'vapi';
+  const assistantId = String(input.assistantId || '').trim().slice(0, 180);
+  const publicApiKey = String(input.publicApiKey || '').trim().slice(0, 300);
+  const privateApiKey = String(input.privateApiKey || '').trim().slice(0, 500);
+  const clientIdRaw = typeof input.clientId === 'string' ? input.clientId.trim().slice(0, 120) : '';
+  const clientId = clientIdRaw || null;
+
+  if (!options.requireMinimumDraft) {
+    if (!assistantId) {
+      throw new Error('Assistant ID is required.');
+    }
+    if (provider === 'vapi' && !publicApiKey) {
+      throw new Error('Vapi Public API Key is required.');
+    }
+  }
+
+  const showCta = Boolean(input.showCta);
+  const ctaText = (String(input.ctaText || '').trim() || DEFAULT_DEMO_CTA_TEXT).slice(0, 100);
+  let ctaUrl = String(input.ctaUrl || '').trim().slice(0, 1000);
+
+  if (showCta) {
+    const urlCheck = validateSafeHttpUrl(ctaUrl);
+    if (!urlCheck.valid) {
+      throw new Error(urlCheck.error || 'Invalid CTA URL.');
+    }
+    ctaUrl = urlCheck.normalized;
+  } else if (ctaUrl) {
+    const urlCheck = validateSafeHttpUrl(ctaUrl);
+    if (!urlCheck.valid) {
+      throw new Error(urlCheck.error || 'Invalid CTA URL.');
+    }
+    ctaUrl = urlCheck.normalized;
+  }
+
+  let expiresAt: string | null = null;
+  if (input.expiresAt && String(input.expiresAt).trim()) {
+    const parsed = Date.parse(String(input.expiresAt).trim());
+    if (Number.isNaN(parsed)) {
+      throw new Error('Invalid expiry date.');
+    }
+    expiresAt = new Date(parsed).toISOString();
+  }
+
+  return {
+    businessName,
+    slug,
+    headline,
+    provider,
+    assistantId,
+    publicConfig: publicApiKey ? { publicApiKey } : {},
+    privateApiKey,
+    clientId,
+    showCta,
+    ctaText,
+    ctaUrl,
+    expiresAt,
+  };
+}
+
+export async function listAdminVoiceDemos(): Promise<{
+  demos: SanitizedAdminDemo[];
+  auditLog: VoiceDemoAuditRecord[];
+}> {
+  const store = await readDemosStore();
+  const analyticsMap = computeAnalyticsByDemoId(store.events);
+  const demos = [...store.demos]
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .map((d) => sanitizeDemoForAdmin(d, analyticsMap));
+  return {
+    demos,
+    auditLog: [...store.auditLog].slice(0, 120),
+  };
+}
+
+export async function getAdminVoiceDemoById(id: string): Promise<{
+  demo: SanitizedAdminDemo;
+  auditLog: VoiceDemoAuditRecord[];
+}> {
+  const store = await readDemosStore();
+  const demo = store.demos.find((d) => d.id === id);
+  if (!demo) {
+    throw new Error('Demo not found.');
+  }
+  const analyticsMap = computeAnalyticsByDemoId(store.events);
+  const demoAudit = store.auditLog.filter((a) => a.demoId === id).slice(0, 50);
+  return {
+    demo: sanitizeDemoForAdmin(demo, analyticsMap),
+    auditLog: demoAudit,
+  };
+}
+
+export async function getAdminPreviewVoiceDemoBySlug(
+  slug: string
+): Promise<PublicVoiceDemoPayload | null> {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  if (!cleanSlug) return null;
+  const store = await readDemosStore();
+  const demo = store.demos.find((d) => d.slug === cleanSlug);
+  if (!demo) return null;
+  return {
+    id: demo.id,
+    businessName: demo.businessName,
+    slug: demo.slug,
+    headline: demo.headline,
+    provider: demo.provider,
+    assistantId: demo.assistantId,
+    publicConfig: demo.publicConfig,
+    showCta: demo.showCta,
+    ctaText: demo.ctaText,
+    ctaUrl: demo.ctaUrl,
+  };
+}
+
+export async function createVoiceDemo(params: {
+  input: CreateOrUpdateDemoInput;
+  actorEmail: string;
+}): Promise<SanitizedAdminDemo> {
+  const normalized = normalizeAndValidateInput(params.input, { requireMinimumDraft: true });
+
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    if (store.demos.some((d) => d.slug === normalized.slug)) {
+      throw new Error(`A demo with slug "${normalized.slug}" already exists. Please choose another slug.`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const secretConfigEncrypted = normalized.privateApiKey
+      ? encryptDemoSecretConfig({ apiKey: normalized.privateApiKey })
+      : null;
+
+    const record: VoiceAgentDemoRecord = {
+      id: `demo_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+      businessName: normalized.businessName,
+      slug: normalized.slug,
+      headline: normalized.headline,
+      provider: normalized.provider,
+      assistantId: normalized.assistantId,
+      publicConfig: normalized.publicConfig,
+      secretConfigEncrypted,
+      hasSecretConfig: Boolean(secretConfigEncrypted),
+      clientId: normalized.clientId,
+      showCta: normalized.showCta,
+      ctaText: normalized.ctaText,
+      ctaUrl: normalized.ctaUrl,
+      status: 'draft',
+      publishedAt: null,
+      expiresAt: normalized.expiresAt,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    store.demos.unshift(record);
+    appendDemoAudit(store, {
+      demoId: record.id,
+      action: 'demo_created',
+      actorEmail: params.actorEmail,
+      summary: `Created draft demo "${record.businessName}" (/demo/${record.slug})`,
+    });
+
+    await writeDemosStore(store);
+    return sanitizeDemoForAdmin(record, computeAnalyticsByDemoId(store.events));
+  });
+}
+
+export async function updateVoiceDemo(params: {
+  id: string;
+  input: CreateOrUpdateDemoInput;
+  actorEmail: string;
+}): Promise<{ demo: SanitizedAdminDemo; autoUnpublished: boolean; slugChanged: boolean }> {
+  const normalized = normalizeAndValidateInput(params.input, { requireMinimumDraft: true });
+
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const idx = store.demos.findIndex((d) => d.id === params.id);
+    if (idx < 0) {
+      throw new Error('Demo not found.');
+    }
+
+    const existing = store.demos[idx];
+    if (existing.status === 'revoked') {
+      throw new Error('Revoked demos are permanently invalidated and cannot be edited.');
+    }
+
+    if (store.demos.some((d) => d.id !== params.id && d.slug === normalized.slug)) {
+      throw new Error(`Slug "${normalized.slug}" is already used by another demo.`);
+    }
+
+    const slugChanged = existing.slug !== normalized.slug;
+    const wasPublished = existing.status === 'published';
+
+    const nextSecretEncrypted = normalized.privateApiKey
+      ? encryptDemoSecretConfig({ apiKey: normalized.privateApiKey })
+      : existing.secretConfigEncrypted;
+
+    const nowIso = new Date().toISOString();
+    const nextStatus: VoiceDemoStatus = wasPublished ? 'unpublished' : existing.status;
+
+    const updated: VoiceAgentDemoRecord = {
+      ...existing,
+      businessName: normalized.businessName,
+      slug: normalized.slug,
+      headline: normalized.headline,
+      provider: normalized.provider,
+      assistantId: normalized.assistantId,
+      publicConfig: normalized.publicConfig,
+      secretConfigEncrypted: nextSecretEncrypted,
+      hasSecretConfig: Boolean(nextSecretEncrypted),
+      clientId: normalized.clientId,
+      showCta: normalized.showCta,
+      ctaText: normalized.ctaText,
+      ctaUrl: normalized.ctaUrl,
+      expiresAt: normalized.expiresAt,
+      status: nextStatus,
+      updatedAt: nowIso,
+    };
+
+    store.demos[idx] = updated;
+    appendDemoAudit(store, {
+      demoId: updated.id,
+      action: wasPublished ? 'demo_auto_unpublished_on_edit' : 'demo_updated',
+      actorEmail: params.actorEmail,
+      summary: wasPublished
+        ? `Updated "${updated.businessName}" (/demo/${updated.slug}) and automatically unpublished pending review${slugChanged ? ` (slug changed from ${existing.slug})` : ''}`
+        : `Updated demo "${updated.businessName}" (/demo/${updated.slug})${slugChanged ? ` (slug changed from ${existing.slug})` : ''}`,
+    });
+
+    await writeDemosStore(store);
+    return {
+      demo: sanitizeDemoForAdmin(updated, computeAnalyticsByDemoId(store.events)),
+      autoUnpublished: wasPublished,
+      slugChanged,
+    };
+  });
+}
+
+export async function publishVoiceDemo(params: {
+  id: string;
+  actorEmail: string;
+}): Promise<SanitizedAdminDemo> {
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const idx = store.demos.findIndex((d) => d.id === params.id);
+    if (idx < 0) throw new Error('Demo not found.');
+    const existing = store.demos[idx];
+    if (existing.status === 'revoked') {
+      throw new Error('Revoked demos cannot be republished. Create a new demo instead.');
+    }
+    if (store.demos.some((d) => d.id !== existing.id && d.slug === existing.slug)) {
+      throw new Error(`Slug "${existing.slug}" conflicts with another demo.`);
+    }
+    validateProviderFieldsForPublish(existing);
+
+    const nowIso = new Date().toISOString();
+    const updated: VoiceAgentDemoRecord = {
+      ...existing,
+      status: 'published',
+      publishedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    store.demos[idx] = updated;
+
+    appendDemoAudit(store, {
+      demoId: updated.id,
+      action: 'demo_published',
+      actorEmail: params.actorEmail,
+      summary: `Published demo "${updated.businessName}" at /demo/${updated.slug}`,
+    });
+
+    await writeDemosStore(store);
+    return sanitizeDemoForAdmin(updated, computeAnalyticsByDemoId(store.events));
+  });
+}
+
+export async function unpublishVoiceDemo(params: {
+  id: string;
+  actorEmail: string;
+}): Promise<SanitizedAdminDemo> {
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const idx = store.demos.findIndex((d) => d.id === params.id);
+    if (idx < 0) throw new Error('Demo not found.');
+    const existing = store.demos[idx];
+    if (existing.status === 'revoked') {
+      throw new Error('Revoked demos cannot be unpublished.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: VoiceAgentDemoRecord = {
+      ...existing,
+      status: 'unpublished',
+      updatedAt: nowIso,
+    };
+    store.demos[idx] = updated;
+
+    appendDemoAudit(store, {
+      demoId: updated.id,
+      action: 'demo_unpublished',
+      actorEmail: params.actorEmail,
+      summary: `Unpublished demo "${updated.businessName}" (/demo/${updated.slug})`,
+    });
+
+    await writeDemosStore(store);
+    return sanitizeDemoForAdmin(updated, computeAnalyticsByDemoId(store.events));
+  });
+}
+
+export async function revokeVoiceDemo(params: {
+  id: string;
+  actorEmail: string;
+}): Promise<SanitizedAdminDemo> {
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const idx = store.demos.findIndex((d) => d.id === params.id);
+    if (idx < 0) throw new Error('Demo not found.');
+    const existing = store.demos[idx];
+
+    const nowIso = new Date().toISOString();
+    const updated: VoiceAgentDemoRecord = {
+      ...existing,
+      status: 'revoked',
+      updatedAt: nowIso,
+    };
+    store.demos[idx] = updated;
+
+    appendDemoAudit(store, {
+      demoId: updated.id,
+      action: 'demo_revoked',
+      actorEmail: params.actorEmail,
+      summary: `Permanently revoked public link for "${updated.businessName}" (/demo/${updated.slug})`,
+    });
+
+    await writeDemosStore(store);
+    return sanitizeDemoForAdmin(updated, computeAnalyticsByDemoId(store.events));
+  });
+}
+
+export async function deleteVoiceDemo(params: {
+  id: string;
+  actorEmail: string;
+}): Promise<boolean> {
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const target = store.demos.find((d) => d.id === params.id);
+    if (!target) return false;
+
+    store.demos = store.demos.filter((d) => d.id !== params.id);
+    store.events = store.events.filter((e) => e.demoId !== params.id);
+    appendDemoAudit(store, {
+      demoId: target.id,
+      action: 'demo_deleted',
+      actorEmail: params.actorEmail,
+      summary: `Deleted demo "${target.businessName}" (/demo/${target.slug})`,
+    });
+
+    await writeDemosStore(store);
+    return true;
+  });
+}
+
+// ---------- Public Demo Endpoints ----------
+
+export async function getPublicVoiceDemoBySlug(rawSlug: string): Promise<
+  | { available: true; demo: PublicVoiceDemoPayload }
+  | { available: false; reason: 'not_found' | 'unpublished' | 'revoked' | 'expired' }
+> {
+  const cleanSlug = String(rawSlug || '').trim().toLowerCase();
+  if (!cleanSlug || validateDemoSlug(cleanSlug) !== null) {
+    return { available: false, reason: 'not_found' };
+  }
+
+  const store = await readDemosStore();
+  const demo = store.demos.find((d) => d.slug === cleanSlug);
+  if (!demo) {
+    return { available: false, reason: 'not_found' };
+  }
+
+  const effective = getEffectiveDemoStatus(demo);
+  if (effective === 'revoked') {
+    return { available: false, reason: 'revoked' };
+  }
+  if (effective === 'expired') {
+    return { available: false, reason: 'expired' };
+  }
+  if (effective !== 'published') {
+    return { available: false, reason: 'unpublished' };
+  }
+
+  return {
+    available: true,
+    demo: {
+      id: demo.id,
+      businessName: demo.businessName,
+      slug: demo.slug,
+      headline: demo.headline,
+      provider: demo.provider,
+      assistantId: demo.assistantId,
+      publicConfig:
+        demo.provider === 'vapi' && demo.publicConfig?.publicApiKey
+          ? { publicApiKey: demo.publicConfig.publicApiKey }
+          : {},
+      showCta: demo.showCta,
+      ctaText: demo.ctaText,
+      ctaUrl: demo.ctaUrl,
+    },
+  };
+}
+
+export async function recordPublicVoiceDemoEvent(params: {
+  slug: string;
+  eventType: VoiceDemoEventType;
+  reasonCode?: string;
+}): Promise<{ recorded: boolean; status?: string }> {
+  const cleanSlug = String(params.slug || '').trim().toLowerCase();
+  if (!cleanSlug || !ALLOWED_DEMO_EVENT_TYPES.includes(params.eventType)) {
+    return { recorded: false, status: 'invalid_payload' };
+  }
+
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const demo = store.demos.find((d) => d.slug === cleanSlug);
+    if (!demo || getEffectiveDemoStatus(demo) !== 'published') {
+      return { recorded: false, status: 'unavailable' };
+    }
+
+    const safeReason =
+      typeof params.reasonCode === 'string'
+        ? params.reasonCode.replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 60)
+        : '';
+
+    store.events.unshift({
+      id: `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+      demoId: demo.id,
+      slug: demo.slug,
+      eventType: params.eventType,
+      createdAt: new Date().toISOString(),
+      metadata: {
+        provider: demo.provider,
+        ...(safeReason ? { reasonCode: safeReason } : {}),
+      },
+    });
+
+    await writeDemosStore(store);
+    return { recorded: true };
+  });
+}

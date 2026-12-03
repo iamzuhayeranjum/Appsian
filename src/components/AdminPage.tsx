@@ -25,6 +25,7 @@ import {
   X,
   Gift,
   UserCheck,
+  Mic,
 } from 'lucide-react';
 import {
   auth,
@@ -68,9 +69,15 @@ import {
 } from '../lib/resources';
 import { AppsianIcon } from './AppsianLogo';
 import { AdminReferralsTab } from './AdminReferralsTab';
+import { AdminDemosTab } from './AdminDemosTab';
+import {
+  listAdminDemos,
+  type SanitizedAdminDemo,
+  type VoiceDemoAuditRecord,
+} from '../lib/voiceDemos';
 import { navigate } from '../lib/navigate';
 
-type AdminTab = 'resources' | 'submissions' | 'referrals' | 'analytics';
+type AdminTab = 'resources' | 'demos' | 'submissions' | 'referrals' | 'analytics';
 type StatusFilter = 'all' | 'published' | 'draft';
 
 function formatShortDate(iso?: string): string {
@@ -140,6 +147,10 @@ export const AdminPage: React.FC = () => {
   const [referralsData, setReferralsData] = useState<ReferralsDashboardData | null>(null);
   const [loadingReferrals, setLoadingReferrals] = useState(false);
   const [approvingSubId, setApprovingSubId] = useState<string | null>(null);
+
+  const [demos, setDemos] = useState<SanitizedAdminDemo[]>([]);
+  const [demoAuditLog, setDemoAuditLog] = useState<VoiceDemoAuditRecord[]>([]);
+  const [loadingDemos, setLoadingDemos] = useState(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -213,11 +224,25 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const refreshDemos = async () => {
+    setLoadingDemos(true);
+    try {
+      const data = await listAdminDemos();
+      setDemos(data.demos);
+      setDemoAuditLog(data.auditLog);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to load demos.');
+    } finally {
+      setLoadingDemos(false);
+    }
+  };
+
   useEffect(() => {
     if (authChecked && isAdmin) {
       refreshResources();
       refreshSubmissions();
       refreshReferrals();
+      refreshDemos();
     }
   }, [authChecked, isAdmin]);
 
@@ -226,6 +251,8 @@ export const AdminPage: React.FC = () => {
     if (activeTab === 'submissions') {
       refreshSubmissions();
       refreshReferrals();
+    } else if (activeTab === 'demos') {
+      refreshDemos();
     } else if (activeTab === 'referrals') {
       refreshReferrals();
     } else if (activeTab === 'analytics') {
@@ -892,6 +919,26 @@ export const AdminPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                setActiveTab('demos');
+                setIsEditorOpen(false);
+              }}
+              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'demos'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-[#5B5F68] hover:text-[#111827]'
+              }`}
+            >
+              <Mic size={14} />
+              <span>Demos</span>
+              {demos.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-[#EEF4FF] text-[#3555F0] text-[10.5px] font-semibold leading-none tabular-nums">
+                  {demos.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setActiveTab('submissions');
                 setIsEditorOpen(false);
               }}
@@ -982,6 +1029,7 @@ export const AdminPage: React.FC = () => {
           {(
             [
               { id: 'resources', label: 'Resources' },
+              { id: 'demos', label: demos.length > 0 ? `Demos (${demos.length})` : 'Demos' },
               { id: 'submissions', label: unseenCount > 0 ? `Leads (${unseenCount})` : 'Leads' },
               {
                 id: 'referrals',
@@ -1300,6 +1348,15 @@ export const AdminPage: React.FC = () => {
               </div>
             )}
           </div>
+        ) : activeTab === 'demos' ? (
+          /* ================= AI VOICE DEMOS TAB ================= */
+          <AdminDemosTab
+            demos={demos}
+            auditLog={demoAuditLog}
+            loading={loadingDemos}
+            onRefresh={refreshDemos}
+            onToast={showToast}
+          />
         ) : activeTab === 'referrals' ? (
           /* ================= FOUNDING PILOT REFERRALS TAB ================= */
           <AdminReferralsTab

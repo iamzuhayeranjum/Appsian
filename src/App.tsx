@@ -34,6 +34,7 @@ import { PilotReferralPortalPage } from './components/PilotReferralPortalPage';
 import { AdminPage } from './components/AdminPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { ResourcePublicPage } from './components/ResourcePublicPage';
+import { PublicVoiceDemoPage } from './components/PublicVoiceDemoPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 export default function App() {
@@ -61,7 +62,8 @@ export default function App() {
       pathname === '/login' ||
       pathname === '/privacy' ||
       pathname === '/resources' ||
-      pathname.startsWith('/resources/')
+      pathname.startsWith('/resources/') ||
+      pathname.startsWith('/demo/')
     ) {
       return;
     }
@@ -169,6 +171,17 @@ export default function App() {
     return (
       <ErrorBoundary>
         <ResourcePublicPage slug={slug} />
+        <Analytics />
+      </ErrorBoundary>
+    );
+  }
+
+  // Personalised live AI voice agent demo (/demo/:slug)
+  if (pathname.startsWith('/demo/')) {
+    const slug = pathname.slice('/demo/'.length).split('/')[0].toLowerCase();
+    return (
+      <ErrorBoundary>
+        <PublicVoiceDemoPage slug={slug} />
         <Analytics />
       </ErrorBoundary>
     );

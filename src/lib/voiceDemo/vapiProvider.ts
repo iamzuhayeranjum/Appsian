@@ -1,0 +1,241 @@
+import Vapi from '@vapi-ai/web';
+import type {
+  PublicVoiceDemoPayload,
+  VoiceDemoAdapterCallbacks,
+  VoiceDemoProviderAdapter,
+} from './types';
+
+function extractErrorDetails(err: unknown): { message: string; code: string } {
+  if (!err) {
+    return { message: 'Could not connect to the voice assistant.', code: 'unknown' };
+  }
+
+  if (typeof err === 'string') {
+    return { message: err, code: 'provider_error' };
+  }
+
+  const anyErr = err as Record<string, any>;
+  const name = String(anyErr?.name || '').toLowerCase();
+  const rawMessage = String(
+    anyErr?.error?.message ||
+      anyErr?.errorMsg ||
+      anyErr?.message ||
+      anyErr?.error ||
+      ''
+  ).trim();
+  const lower = `${name} ${rawMessage}`.toLowerCase();
+
+  if (
+    name.includes('notallowed') ||
+    lower.includes('permission denied') ||
+    lower.includes('notallowederror') ||
+    lower.includes('permission dismissed')
+  ) {
+    return {
+      message:
+        'Microphone access was denied. Please allow microphone permission in your browser settings and try again.',
+      code: 'mic_denied',
+    };
+  }
+
+  if (
+    name.includes('notfound') ||
+    lower.includes('requested device not found') ||
+    lower.includes('no microphone') ||
+    lower.includes('devices not found')
+  ) {
+    return {
+      message:
+        'No microphone was detected on this device. Connect a microphone and try again.',
+      code: 'mic_not_found',
+    };
+  }
+
+  if (name.includes('notreadable') || lower.includes('could not start audio source')) {
+    return {
+      message:
+        'Your microphone is currently busy in another app. Close other audio apps and retry.',
+      code: 'mic_busy',
+    };
+  }
+
+  if (
+    lower.includes('unauthorized') ||
+    lower.includes('forbidden') ||
+    lower.includes('invalid key') ||
+    lower.includes('401') ||
+    lower.includes('403')
+  ) {
+    return {
+      message:
+        'This demo could not be authenticated with the voice provider. Please check the demo configuration.',
+      code: 'auth_failed',
+    };
+  }
+
+  if (lower.includes('assistant') && (lower.includes('not found') || lower.includes('404'))) {
+    return {
+      message: 'The configured voice assistant was not found. Please contact the demo sender.',
+      code: 'assistant_not_found',
+    };
+  }
+
+  if (
+    lower.includes('network') ||
+    lower.includes('websocket') ||
+    lower.includes('timeout') ||
+    lower.includes('failed to fetch')
+  ) {
+    return {
+      message:
+        'Connection failed due to a network issue. Check your internet connection and try again.',
+      code: 'network_error',
+    };
+  }
+
+  return {
+    message: rawMessage || 'Could not start the voice call. Please try again.',
+    code: 'call_failed',
+  };
+}
+
+export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
+  public readonly id = 'vapi' as const;
+  private instance: Vapi | null = null;
+  private disposed = false;
+  private activeCall = false;
+  private endedExplicitly = false;
+
+  public async startCall(
+    demo: PublicVoiceDemoPayload,
+    callbacks: VoiceDemoAdapterCallbacks
+  ): Promise<void> {
+    this.dispose();
+    this.disposed = false;
+    this.activeCall = false;
+    this.endedExplicitly = false;
+
+    const publicApiKey = String(demo.publicConfig?.publicApiKey || '').trim();
+    const assistantId = String(demo.assistantId || '').trim();
+
+    if (!publicApiKey || !assistantId) {
+      const msg = 'This demo is missing its Vapi Assistant ID or Public Key configuration.';
+      callbacks.onError(msg, 'missing_config');
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      callbacks.onError(
+        'Your browser does not support live microphone calls. Try Chrome, Edge, or Safari over HTTPS.',
+        'unsupported_browser'
+      );
+      return;
+    }
+
+    // Explicit microphone permission check prior to opening the Vapi session
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+    } catch (micErr) {
+      const parsed = extractErrorDetails(micErr);
+      callbacks.onError(parsed.message, parsed.code);
+      return;
+    }
+
+    if (this.disposed) return;
+
+    try {
+      // avoidEval: true ensures Daily WebRTC avoids eval() so CSP stays strict
+      const vapi = new Vapi(publicApiKey, undefined, {
+        avoidEval: true,
+        alwaysIncludeMicInPermissionPrompt: true,
+      });
+      this.instance = vapi;
+
+      vapi.on('call-start', () => {
+        if (this.disposed) return;
+        this.activeCall = true;
+        callbacks.onCallStarted();
+      });
+
+      vapi.on('call-end', () => {
+        if (this.disposed) return;
+        const hadStarted = this.activeCall;
+        this.activeCall = false;
+        callbacks.onVolumeLevel?.(0);
+        callbacks.onSpeechStateChange?.(false);
+        if (hadStarted || this.endedExplicitly) {
+          callbacks.onCallEnded();
+        }
+      });
+
+      vapi.on('volume-level', (level: number) => {
+        if (this.disposed) return;
+        const clamped = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+        callbacks.onVolumeLevel?.(clamped);
+      });
+
+      vapi.on('speech-start', () => {
+        if (this.disposed) return;
+        callbacks.onSpeechStateChange?.(true);
+      });
+
+      vapi.on('speech-end', () => {
+        if (this.disposed) return;
+        callbacks.onSpeechStateChange?.(false);
+      });
+
+      vapi.on('call-start-failed', (evt) => {
+        if (this.disposed) return;
+        this.activeCall = false;
+        const parsed = extractErrorDetails(evt?.error || evt);
+        callbacks.onError(parsed.message, parsed.code);
+      });
+
+      vapi.on('error', (err) => {
+        if (this.disposed || this.endedExplicitly) return;
+        const parsed = extractErrorDetails(err);
+        // If call hasn't started or disconnected abnormally, bubble error
+        this.activeCall = false;
+        callbacks.onError(parsed.message, parsed.code);
+      });
+
+      await vapi.start(assistantId);
+    } catch (err) {
+      if (this.disposed) return;
+      const parsed = extractErrorDetails(err);
+      this.activeCall = false;
+      callbacks.onError(parsed.message, parsed.code);
+    }
+  }
+
+  public async endCall(): Promise<void> {
+    this.endedExplicitly = true;
+    const current = this.instance;
+    if (!current) return;
+    try {
+      current.end();
+    } catch {
+      try {
+        await current.stop();
+      } catch {
+        // Ignore teardown failures
+      }
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.endedExplicitly = true;
+    this.activeCall = false;
+    const current = this.instance;
+    this.instance = null;
+    if (!current) return;
+    try {
+      current.removeAllListeners();
+      void current.stop();
+    } catch {
+      // Ignore cleanup errors on unmount
+    }
+  }
+}
