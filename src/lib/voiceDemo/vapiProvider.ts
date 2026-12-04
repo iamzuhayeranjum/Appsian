@@ -125,6 +125,8 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
   private disposed = false;
   private activeCall = false;
   private endedExplicitly = false;
+  private userSpeakingTimeout: ReturnType<typeof setTimeout> | null = null;
+  private isUserSpeaking = false;
 
   public async startCall(
     demo: PublicVoiceDemoPayload,
@@ -181,6 +183,34 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
       });
       this.instance = vapi;
 
+      const clearUserSpeaking = () => {
+        if (this.userSpeakingTimeout) {
+          clearTimeout(this.userSpeakingTimeout);
+          this.userSpeakingTimeout = null;
+        }
+        if (this.isUserSpeaking) {
+          this.isUserSpeaking = false;
+          callbacks.onUserSpeechStateChange?.(false);
+        }
+      };
+
+      const markUserSpeaking = () => {
+        if (!this.isUserSpeaking) {
+          this.isUserSpeaking = true;
+          callbacks.onUserSpeechStateChange?.(true);
+        }
+        if (this.userSpeakingTimeout) {
+          clearTimeout(this.userSpeakingTimeout);
+        }
+        this.userSpeakingTimeout = setTimeout(() => {
+          this.userSpeakingTimeout = null;
+          if (!this.disposed && this.isUserSpeaking) {
+            this.isUserSpeaking = false;
+            callbacks.onUserSpeechStateChange?.(false);
+          }
+        }, 480);
+      };
+
       vapi.on('call-start', () => {
         if (this.disposed) return;
         this.activeCall = true;
@@ -191,7 +221,9 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
         if (this.disposed) return;
         const hadStarted = this.activeCall;
         this.activeCall = false;
+        clearUserSpeaking();
         callbacks.onVolumeLevel?.(0);
+        callbacks.onLocalVolumeLevel?.(0);
         callbacks.onSpeechStateChange?.(false);
         if (hadStarted || this.endedExplicitly) {
           callbacks.onCallEnded();
@@ -204,6 +236,19 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
         callbacks.onVolumeLevel?.(clamped);
       });
 
+      vapi.on('local-volume-level', (level: number) => {
+        if (this.disposed || !this.activeCall) return;
+        const clamped = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+        callbacks.onLocalVolumeLevel?.(clamped);
+        if (clamped > 0.035) {
+          markUserSpeaking();
+        }
+      });
+
+      vapi.on('local-audio-level-observer-error', () => {
+        // Non-fatal: server speech-update events still drive user speech indicators if available
+      });
+
       vapi.on('speech-start', () => {
         if (this.disposed) return;
         callbacks.onSpeechStateChange?.(true);
@@ -214,11 +259,39 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
         callbacks.onSpeechStateChange?.(false);
       });
 
+      vapi.on('message', (msg: any) => {
+        if (this.disposed || !msg || typeof msg !== 'object') return;
+        if (msg.type === 'speech-update') {
+          if (msg.role === 'user') {
+            if (msg.status === 'started') {
+              markUserSpeaking();
+            } else if (msg.status === 'stopped') {
+              clearUserSpeaking();
+            }
+          } else if (msg.role === 'assistant') {
+            if (msg.status === 'started') {
+              callbacks.onSpeechStateChange?.(true);
+            } else if (msg.status === 'stopped') {
+              callbacks.onSpeechStateChange?.(false);
+            }
+          }
+        }
+      });
+
       let failureNotified = false;
       const reportFailure = (errObj: unknown) => {
         if (this.disposed || this.endedExplicitly || failureNotified) return;
+        const typeStr = String((errObj as any)?.type || '');
+        if (
+          typeStr === 'audio-processing-setup-error' ||
+          typeStr === 'audio-observer-setup-error' ||
+          typeStr === 'audio-processor-recovery-error'
+        ) {
+          return;
+        }
         failureNotified = true;
         this.activeCall = false;
+        clearUserSpeaking();
         const parsed = extractErrorDetails(errObj);
         callbacks.onError(parsed.message, parsed.code);
       };
@@ -259,6 +332,11 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
     this.disposed = true;
     this.endedExplicitly = true;
     this.activeCall = false;
+    this.isUserSpeaking = false;
+    if (this.userSpeakingTimeout) {
+      clearTimeout(this.userSpeakingTimeout);
+      this.userSpeakingTimeout = null;
+    }
     const current = this.instance;
     this.instance = null;
     if (!current) return;

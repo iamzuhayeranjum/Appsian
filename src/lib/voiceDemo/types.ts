@@ -81,7 +81,9 @@ export interface VoiceDemoAdapterCallbacks {
   onCallStarted: () => void;
   onCallEnded: () => void;
   onVolumeLevel?: (level: number) => void;
+  onLocalVolumeLevel?: (level: number) => void;
   onSpeechStateChange?: (isAssistantSpeaking: boolean) => void;
+  onUserSpeechStateChange?: (isUserSpeaking: boolean) => void;
   onError: (message: string, reasonCode?: string) => void;
 }
 

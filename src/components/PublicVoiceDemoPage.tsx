@@ -12,6 +12,7 @@ import {
   PhoneOff,
   RotateCcw,
   Sparkles,
+  User,
 } from 'lucide-react';
 import { HeroCurtainBackground } from './HeroCurtainBackground';
 import { AppsianMark } from './AppsianLogo';
@@ -65,7 +66,9 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
   const [callState, setCallState] = useState<VoiceDemoUiState>('ready');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [volumeLevel, setVolumeLevel] = useState<number>(0);
+  const [localVolumeLevel, setLocalVolumeLevel] = useState<number>(0);
   const [assistantSpeaking, setAssistantSpeaking] = useState<boolean>(false);
+  const [userSpeaking, setUserSpeaking] = useState<boolean>(false);
   const [callSeconds, setCallSeconds] = useState<number>(0);
 
   const adapterRef = useRef<VoiceDemoProviderAdapter | null>(null);
@@ -127,7 +130,9 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
     setCallState('ready');
     setErrorMessage('');
     setVolumeLevel(0);
+    setLocalVolumeLevel(0);
     setAssistantSpeaking(false);
+    setUserSpeaking(false);
 
     const load = async () => {
       const cleanSlug = slug.trim().toLowerCase();
@@ -207,7 +212,9 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
 
     setErrorMessage('');
     setVolumeLevel(0);
+    setLocalVolumeLevel(0);
     setAssistantSpeaking(false);
+    setUserSpeaking(false);
     setCallState('connecting');
 
     if (adapterRef.current) {
@@ -226,7 +233,9 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
       onCallEnded: () => {
         setCallState('ended');
         setVolumeLevel(0);
+        setLocalVolumeLevel(0);
         setAssistantSpeaking(false);
+        setUserSpeaking(false);
         if (!isAdminPreview) {
           void trackPublicDemoEvent(demo.slug, 'demo_completed');
         }
@@ -234,14 +243,22 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
       onVolumeLevel: (lvl) => {
         setVolumeLevel(lvl);
       },
+      onLocalVolumeLevel: (lvl) => {
+        setLocalVolumeLevel(lvl);
+      },
       onSpeechStateChange: (speaking) => {
         setAssistantSpeaking(speaking);
+      },
+      onUserSpeechStateChange: (speaking) => {
+        setUserSpeaking(speaking);
       },
       onError: (msg, reasonCode) => {
         setCallState('error');
         setErrorMessage(msg || 'Unable to connect the live voice call.');
         setVolumeLevel(0);
+        setLocalVolumeLevel(0);
         setAssistantSpeaking(false);
+        setUserSpeaking(false);
         if (!isAdminPreview) {
           void trackPublicDemoEvent(demo.slug, 'call_failed', reasonCode);
         }
@@ -257,7 +274,9 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
     await adapterRef.current.endCall();
     setCallState('ended');
     setVolumeLevel(0);
+    setLocalVolumeLevel(0);
     setAssistantSpeaking(false);
+    setUserSpeaking(false);
   };
 
   const handleCtaClick = () => {
@@ -271,11 +290,26 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
   const isError = callState === 'error';
   const canInitiateFromMic = callState === 'ready' || isEnded || isError;
 
+  const activeSpeaker: 'ai' | 'user' | 'idle' = !isLive
+    ? 'idle'
+    : assistantSpeaking
+    ? 'ai'
+    : userSpeaking
+    ? 'user'
+    : 'idle';
+
+  const activeLevel =
+    activeSpeaker === 'ai'
+      ? volumeLevel
+      : activeSpeaker === 'user'
+      ? Math.min(1, localVolumeLevel * 3.5)
+      : 0;
+
   const dynamicOrbScale =
     prefersReducedMotion
       ? 1
       : isLive
-      ? 1 + Math.min(0.22, volumeLevel * 0.24 + (assistantSpeaking ? 0.05 : 0))
+      ? 1 + Math.min(0.24, activeLevel * 0.22 + (activeSpeaker !== 'idle' ? 0.06 : 0))
       : 1;
 
   return (
@@ -442,8 +476,12 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                     transform: isLive ? `scale(${dynamicOrbScale})` : undefined,
                     background: isError
                       ? 'radial-gradient(circle, rgba(239,68,68,0.2) 0%, rgba(239,68,68,0.04) 65%, transparent 100%)'
+                      : activeSpeaker === 'user'
+                      ? 'radial-gradient(circle, rgba(16,185,129,0.32) 0%, rgba(110,237,194,0.22) 52%, transparent 76%)'
+                      : activeSpeaker === 'ai'
+                      ? 'radial-gradient(circle, rgba(37,99,235,0.34) 0%, rgba(110,237,194,0.24) 48%, transparent 74%)'
                       : isLive
-                      ? 'radial-gradient(circle, rgba(37,99,235,0.3) 0%, rgba(110,237,194,0.24) 48%, transparent 74%)'
+                      ? 'radial-gradient(circle, rgba(37,99,235,0.22) 0%, rgba(125,185,248,0.14) 48%, transparent 74%)'
                       : isConnecting
                       ? 'radial-gradient(circle, rgba(37,99,235,0.24) 0%, rgba(125,185,248,0.16) 55%, transparent 75%)'
                       : 'radial-gradient(circle, rgba(37,99,235,0.18) 0%, rgba(125,185,248,0.1) 55%, transparent 75%)',
@@ -469,17 +507,23 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                   <span
                     aria-hidden="true"
                     className={`absolute inset-4 rounded-full border ${
-                      isLive
-                        ? 'border-[#3B82F6]/35 animate-ping'
+                      activeSpeaker === 'user'
+                        ? 'border-[#10B981]/45 animate-ping'
+                        : activeSpeaker === 'ai'
+                        ? 'border-[#3B82F6]/45 animate-ping'
+                        : isLive
+                        ? 'border-[#3B82F6]/25 animate-pulse'
                         : 'border-[#2563EB]/25 animate-pulse'
                     }`}
-                    style={{ animationDuration: isLive && assistantSpeaking ? '1.2s' : '2s' }}
+                    style={{
+                      animationDuration: activeSpeaker !== 'idle' ? '1.15s' : '2.2s',
+                    }}
                   />
                 )}
 
                 {/* Core Orb Sphere */}
                 <div
-                  className={`relative w-[108px] h-[108px] sm:w-[116px] sm:h-[116px] rounded-full flex items-center justify-center transition-all duration-300 ${
+                  className={`relative w-[108px] h-[108px] sm:w-[116px] sm:h-[116px] rounded-full flex flex-col items-center justify-center transition-all duration-300 ${
                     canInitiateFromMic
                       ? 'group-hover/mic:scale-[1.08] group-active/mic:scale-[0.97] group-hover/mic:shadow-[0_22px_48px_-12px_rgba(37,99,235,0.62)]'
                       : ''
@@ -487,15 +531,19 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                   style={{
                     transform:
                       isLive && !prefersReducedMotion
-                        ? `scale(${1 + Math.min(0.1, volumeLevel * 0.12)})`
+                        ? `scale(${1 + Math.min(0.12, activeLevel * 0.14)})`
                         : undefined,
                     background: isError
                       ? 'linear-gradient(155deg, #FEF2F2 0%, #FEE2E2 100%)'
-                      : isLive
-                      ? 'linear-gradient(155deg, #0B3D99 0%, #2563EB 52%, #6EEDC2 100%)'
+                      : activeSpeaker === 'user'
+                      ? 'linear-gradient(155deg, #065F46 0%, #059669 52%, #6EEDC2 100%)'
+                      : activeSpeaker === 'ai'
+                      ? 'linear-gradient(155deg, #082A6B 0%, #2563EB 52%, #6EEDC2 100%)'
                       : 'linear-gradient(155deg, #0B3D99 0%, #1D4ED8 48%, #60A5FA 100%)',
                     boxShadow: isError
                       ? 'inset 0 1px 1px rgba(255,255,255,0.8), 0 12px 26px -12px rgba(220,38,38,0.3)'
+                      : activeSpeaker === 'user'
+                      ? 'inset 0 2px 6px rgba(255,255,255,0.45), 0 18px 42px -12px rgba(16,185,129,0.52)'
                       : 'inset 0 2px 6px rgba(255,255,255,0.45), 0 18px 40px -14px rgba(37,99,235,0.48)',
                   }}
                 >
@@ -503,25 +551,40 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                     <Loader2 size={32} className="text-white animate-spin" />
                   ) : isError ? (
                     <AlertCircle size={32} className="text-red-600 demo-mic-glyph" />
-                  ) : isLive ? (
-                    <div className="flex items-center gap-1.5" aria-hidden="true">
-                      {[0.45, 0.85, 1, 0.75, 0.5].map((barWeight, idx) => {
-                        const heightPx =
-                          12 +
-                          Math.round(
-                            assistantSpeaking
-                              ? 18 * barWeight
-                              : 8 + volumeLevel * 22 * barWeight
+                  ) : activeSpeaker === 'ai' ? (
+                    <div className="flex flex-col items-center gap-1.5" aria-hidden="true">
+                      <Sparkles size={15} className="text-[#9CF8E0]" />
+                      <div className="flex items-center gap-1.5">
+                        {[0.5, 0.9, 1, 0.8, 0.55].map((barWeight, idx) => {
+                          const heightPx = 12 + Math.round((0.35 + volumeLevel * 0.65) * 20 * barWeight);
+                          return (
+                            <span
+                              key={idx}
+                              className="w-1.5 rounded-full bg-white transition-all duration-100"
+                              style={{ height: `${Math.min(34, Math.max(10, heightPx))}px` }}
+                            />
                           );
-                        return (
-                          <span
-                            key={idx}
-                            className="w-1.5 rounded-full bg-white transition-all duration-100"
-                            style={{ height: `${Math.min(38, Math.max(10, heightPx))}px` }}
-                          />
-                        );
-                      })}
+                        })}
+                      </div>
                     </div>
+                  ) : activeSpeaker === 'user' ? (
+                    <div className="flex flex-col items-center gap-1.5" aria-hidden="true">
+                      <User size={16} className="text-white" />
+                      <div className="flex items-center gap-1.5">
+                        {[0.45, 0.85, 1, 0.75, 0.5].map((barWeight, idx) => {
+                          const heightPx = 10 + Math.round((0.3 + activeLevel * 0.7) * 20 * barWeight);
+                          return (
+                            <span
+                              key={idx}
+                              className="w-1.5 rounded-full bg-white transition-all duration-100"
+                              style={{ height: `${Math.min(32, Math.max(9, heightPx))}px` }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : isLive ? (
+                    <Mic size={32} className="text-white/95" />
                   ) : isEnded ? (
                     <CheckCircle2
                       size={32}
@@ -537,14 +600,34 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
               </button>
 
               {/* Live / Ended Status Line */}
-              <div className="mt-3 min-h-[24px] flex items-center justify-center gap-2">
+              <div className="mt-3 min-h-[26px] flex items-center justify-center gap-2">
                 {isLive && (
-                  <span className="inline-flex items-center gap-2 text-[13px] font-medium text-[#0F7A5A]">
-                    <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
+                  <span
+                    className={`inline-flex items-center gap-2 text-[13px] font-semibold ${
+                      activeSpeaker === 'ai'
+                        ? 'text-[#1D4ED8]'
+                        : activeSpeaker === 'user'
+                        ? 'text-[#059669]'
+                        : 'text-[#0F7A5A]'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full animate-pulse ${
+                        activeSpeaker === 'ai'
+                          ? 'bg-[#2563EB]'
+                          : activeSpeaker === 'user'
+                          ? 'bg-[#10B981]'
+                          : 'bg-[#10B981]'
+                      }`}
+                    />
                     <span>
-                      {assistantSpeaking ? 'Assistant speaking' : 'Listening — speak naturally'}
+                      {activeSpeaker === 'ai'
+                        ? 'AI speaking'
+                        : activeSpeaker === 'user'
+                        ? 'Human speaking'
+                        : 'Listening — speak naturally'}
                     </span>
-                    <span className="text-[#6B7280] tabular-nums">
+                    <span className="text-[#6B7280] font-medium tabular-nums">
                       · {formatCallDuration(callSeconds)}
                     </span>
                   </span>
