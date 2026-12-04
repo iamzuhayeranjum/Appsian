@@ -381,7 +381,7 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
               <SectionTag
                 label="PERSONALIZED DEMO"
                 icon="sparkles"
-                variant="light"
+                variant="dark"
                 className="mt-6"
               />
 
