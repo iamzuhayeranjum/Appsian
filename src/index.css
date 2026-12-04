@@ -1567,17 +1567,6 @@
   }
 }
 
-@keyframes demoMicRingExpand {
-  0% {
-    transform: scale(0.92);
-    opacity: 0.72;
-  }
-  100% {
-    transform: scale(1.42);
-    opacity: 0;
-  }
-}
-
 @keyframes demoMicFloat {
   0%, 100% {
     transform: translateY(0) scale(1.06);
@@ -1585,16 +1574,6 @@
   50% {
     transform: translateY(-2.5px) scale(1.14);
   }
-}
-
-.demo-mic-btn:hover .demo-mic-hover-ring,
-.demo-mic-btn:focus-visible .demo-mic-hover-ring {
-  animation: demoMicRingExpand 1.35s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-.demo-mic-btn:hover .demo-mic-hover-ring--delayed,
-.demo-mic-btn:focus-visible .demo-mic-hover-ring--delayed {
-  animation: demoMicRingExpand 1.35s cubic-bezier(0.22, 1, 0.36, 1) 0.48s infinite;
 }
 
 .demo-mic-btn:hover .demo-mic-glyph,
@@ -1709,8 +1688,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .demo-mic-btn:hover .demo-mic-hover-ring,
-  .demo-mic-btn:hover .demo-mic-hover-ring--delayed,
   .demo-mic-btn:hover .demo-mic-glyph,
   .btn-rainbow-cta::before {
     animation: none !important;

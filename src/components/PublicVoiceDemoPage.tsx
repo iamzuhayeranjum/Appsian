@@ -488,20 +488,6 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                   }}
                 />
 
-                {/* Hover Expanding Ripple Rings when ready / ended / error */}
-                {!prefersReducedMotion && canInitiateFromMic && (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className="demo-mic-hover-ring pointer-events-none absolute inset-4 rounded-full border-2 border-[#2563EB]/35 opacity-0"
-                    />
-                    <span
-                      aria-hidden="true"
-                      className="demo-mic-hover-ring--delayed pointer-events-none absolute inset-4 rounded-full border border-[#6EEDC2]/50 opacity-0"
-                    />
-                  </>
-                )}
-
                 {/* Expanding Pulse Ring when Connecting or Live */}
                 {!prefersReducedMotion && (isConnecting || isLive) && (
                   <span
