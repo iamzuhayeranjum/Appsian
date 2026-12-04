@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { HeroCurtainBackground } from './HeroCurtainBackground';
 import { AppsianMark } from './AppsianLogo';
+import { SectionTag } from './SectionTag';
 import { initGlitterTiles } from '../lib/glitterTiles';
 import { auth, checkIsAdminUser } from '../lib/firebase';
 import { createVoiceDemoProviderAdapter } from '../lib/voiceDemo/providerRegistry';
@@ -374,21 +375,15 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
             )}
           </div>
 
-          {/* PERSONALIZED DEMO Glass Tag */}
+          {/* PERSONALIZED DEMO Tag (Matches website SectionTag design) */}
           {!loading && demo && (
             <>
-              <div
-                className="mt-6 h-[28px] px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.08em] uppercase text-white"
-                style={{
-                  background: 'rgba(255, 255, 255, 0.14)',
-                  border: '1px solid rgba(255, 255, 255, 0.28)',
-                  backdropFilter: 'blur(12px)',
-                  WebkitBackdropFilter: 'blur(12px)',
-                }}
-              >
-                <Sparkles size={12} className="text-[#6EEDC2]" />
-                <span>PERSONALIZED DEMO</span>
-              </div>
+              <SectionTag
+                label="PERSONALIZED DEMO"
+                icon="sparkles"
+                variant="light"
+                className="mt-6"
+              />
 
               <h1 className="mt-5 font-display text-[clamp(30px,5vw,48px)] leading-[1.08] font-semibold text-white tracking-[-0.035em] max-w-[720px] drop-shadow-[0_2px_16px_rgba(8,42,107,0.28)]">
                 {demo.businessName}
@@ -460,58 +455,35 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                     : 'Initiate Call'
                 }
                 title={canInitiateFromMic ? 'Click to initiate call' : undefined}
-                className={`demo-mic-btn group/mic relative flex items-center justify-center w-[160px] h-[160px] sm:w-[176px] sm:h-[176px] my-1 rounded-full border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-[#2563EB] focus-visible:outline-offset-4 ${
+                className={`demo-mic-btn group/mic relative flex items-center justify-center w-[132px] h-[132px] sm:w-[140px] sm:h-[140px] my-2 rounded-full border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-[#2563EB] focus-visible:outline-offset-4 ${
                   canInitiateFromMic ? 'cursor-pointer' : 'cursor-default'
                 }`}
               >
-                {/* Ambient Outer Halo */}
+                {/* Soft Ambient Glow (scales only with live voice audio, never on hover) */}
                 <div
                   aria-hidden="true"
-                  className={`absolute inset-0 rounded-full transition-all duration-300 ${
-                    canInitiateFromMic
-                      ? 'group-hover/mic:scale-[1.2] group-hover/mic:opacity-100 opacity-85'
-                      : ''
-                  }`}
+                  className="pointer-events-none absolute -inset-3 rounded-full transition-transform duration-200"
                   style={{
-                    transform: isLive ? `scale(${dynamicOrbScale})` : undefined,
+                    transform: isLive ? `scale(${dynamicOrbScale})` : 'scale(1)',
                     background: isError
-                      ? 'radial-gradient(circle, rgba(239,68,68,0.2) 0%, rgba(239,68,68,0.04) 65%, transparent 100%)'
+                      ? 'radial-gradient(circle, rgba(239,68,68,0.18) 0%, rgba(239,68,68,0.03) 65%, transparent 100%)'
                       : activeSpeaker === 'user'
-                      ? 'radial-gradient(circle, rgba(16,185,129,0.32) 0%, rgba(110,237,194,0.22) 52%, transparent 76%)'
+                      ? 'radial-gradient(circle, rgba(16,185,129,0.28) 0%, rgba(110,237,194,0.18) 52%, transparent 74%)'
                       : activeSpeaker === 'ai'
-                      ? 'radial-gradient(circle, rgba(37,99,235,0.34) 0%, rgba(110,237,194,0.24) 48%, transparent 74%)'
+                      ? 'radial-gradient(circle, rgba(37,99,235,0.3) 0%, rgba(110,237,194,0.2) 48%, transparent 72%)'
                       : isLive
-                      ? 'radial-gradient(circle, rgba(37,99,235,0.22) 0%, rgba(125,185,248,0.14) 48%, transparent 74%)'
+                      ? 'radial-gradient(circle, rgba(37,99,235,0.2) 0%, rgba(125,185,248,0.12) 48%, transparent 72%)'
                       : isConnecting
-                      ? 'radial-gradient(circle, rgba(37,99,235,0.24) 0%, rgba(125,185,248,0.16) 55%, transparent 75%)'
-                      : 'radial-gradient(circle, rgba(37,99,235,0.18) 0%, rgba(125,185,248,0.1) 55%, transparent 75%)',
+                      ? 'radial-gradient(circle, rgba(37,99,235,0.2) 0%, rgba(125,185,248,0.12) 55%, transparent 72%)'
+                      : 'radial-gradient(circle, rgba(37,99,235,0.14) 0%, rgba(125,185,248,0.08) 55%, transparent 72%)',
                   }}
                 />
-
-                {/* Expanding Pulse Ring when Connecting or Live */}
-                {!prefersReducedMotion && (isConnecting || isLive) && (
-                  <span
-                    aria-hidden="true"
-                    className={`absolute inset-4 rounded-full border ${
-                      activeSpeaker === 'user'
-                        ? 'border-[#10B981]/45 animate-ping'
-                        : activeSpeaker === 'ai'
-                        ? 'border-[#3B82F6]/45 animate-ping'
-                        : isLive
-                        ? 'border-[#3B82F6]/25 animate-pulse'
-                        : 'border-[#2563EB]/25 animate-pulse'
-                    }`}
-                    style={{
-                      animationDuration: activeSpeaker !== 'idle' ? '1.15s' : '2.2s',
-                    }}
-                  />
-                )}
 
                 {/* Core Orb Sphere */}
                 <div
                   className={`relative w-[108px] h-[108px] sm:w-[116px] sm:h-[116px] rounded-full flex flex-col items-center justify-center transition-all duration-300 ${
                     canInitiateFromMic
-                      ? 'group-hover/mic:scale-[1.08] group-active/mic:scale-[0.97] group-hover/mic:shadow-[0_22px_48px_-12px_rgba(37,99,235,0.62)]'
+                      ? 'group-hover/mic:scale-[1.06] group-active/mic:scale-[0.97] group-hover/mic:shadow-[0_22px_48px_-12px_rgba(37,99,235,0.58)]'
                       : ''
                   }`}
                   style={{
