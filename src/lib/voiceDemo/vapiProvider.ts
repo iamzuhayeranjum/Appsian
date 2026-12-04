@@ -1,9 +1,26 @@
-import Vapi from '@vapi-ai/web';
+import * as VapiModule from '@vapi-ai/web';
+import type VapiType from '@vapi-ai/web';
 import type {
   PublicVoiceDemoPayload,
   VoiceDemoAdapterCallbacks,
   VoiceDemoProviderAdapter,
 } from './types';
+
+function resolveVapiConstructor(): typeof VapiType {
+  const mod = VapiModule as unknown as Record<string, any>;
+  const candidates: unknown[] = [
+    mod?.default?.default,
+    mod?.default,
+    mod?.Vapi,
+    mod,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'function') {
+      return candidate as typeof VapiType;
+    }
+  }
+  throw new Error('Could not initialize the Vapi Web SDK constructor.');
+}
 
 function extractErrorDetails(err: unknown): { message: string; code: string } {
   if (!err) {
@@ -101,7 +118,7 @@ function extractErrorDetails(err: unknown): { message: string; code: string } {
 
 export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
   public readonly id = 'vapi' as const;
-  private instance: Vapi | null = null;
+  private instance: VapiType | null = null;
   private disposed = false;
   private activeCall = false;
   private endedExplicitly = false;
@@ -146,7 +163,8 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
 
     try {
       // avoidEval: true ensures Daily WebRTC avoids eval() so CSP stays strict
-      const vapi = new Vapi(publicApiKey, undefined, {
+      const VapiCtor = resolveVapiConstructor();
+      const vapi = new VapiCtor(publicApiKey, undefined, {
         avoidEval: true,
         alwaysIncludeMicInPermissionPrompt: true,
       });
