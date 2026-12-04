@@ -11,10 +11,10 @@ import {
   Phone,
   PhoneOff,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 import { HeroCurtainBackground } from './HeroCurtainBackground';
 import { AppsianMark } from './AppsianLogo';
-import { SectionTag } from './SectionTag';
 import { initGlitterTiles } from '../lib/glitterTiles';
 import { auth, checkIsAdminUser } from '../lib/firebase';
 import { createVoiceDemoProviderAdapter } from '../lib/voiceDemo/providerRegistry';
@@ -140,7 +140,6 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
       }
 
       if (isPreviewRequested) {
-        // Wait briefly for Firebase Auth state if user came from /admin
         const previewDemo = await new Promise<PublicVoiceDemoPayload | null>((resolve) => {
           let resolved = false;
           const unsub = onAuthStateChanged(auth, async (user) => {
@@ -266,66 +265,122 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
     void trackPublicDemoEvent(demo.slug, 'contact_clicked');
   };
 
-  // Orb visual dynamics
-  const dynamicOrbScale =
-    prefersReducedMotion
-      ? 1
-      : callState === 'live'
-      ? 1 + Math.min(0.22, volumeLevel * 0.24 + (assistantSpeaking ? 0.05 : 0))
-      : 1;
-
   const isConnecting = callState === 'connecting';
   const isLive = callState === 'live';
   const isEnded = callState === 'ended';
   const isError = callState === 'error';
+  const canInitiateFromMic = callState === 'ready' || isEnded || isError;
+
+  const dynamicOrbScale =
+    prefersReducedMotion
+      ? 1
+      : isLive
+      ? 1 + Math.min(0.22, volumeLevel * 0.24 + (assistantSpeaking ? 0.05 : 0))
+      : 1;
 
   return (
-    <div className="relative min-h-screen bg-[#F5F6F8] text-[#2D283C] flex flex-col justify-between overflow-x-clip font-['Inter',sans-serif]">
-      {/* Subtle curtain wash at top fading seamlessly into #F5F6F8 */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-[320px] sm:h-[380px] overflow-hidden opacity-25">
-        <HeroCurtainBackground uDrift={0.01} uWaveAmp={0.03} uWaveSpeed={0.08} />
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'linear-gradient(180deg, rgba(245,246,248,0.1) 0%, rgba(245,246,248,0.75) 65%, #F5F6F8 100%)',
-          }}
-        />
-      </div>
+    <div className="min-h-screen w-full bg-[#F5F6F8] text-[#2D283C] flex flex-col justify-between overflow-x-clip font-['Inter',sans-serif]">
+      {/* =================================================================
+          1. BLUE CURTAIN TOP BANNER (Matches BookingPage & Hero Curtain)
+         ================================================================= */}
+      <section
+        className="relative w-full h-auto md:min-h-[420px] pt-6 pb-[148px] md:pb-[172px] px-5 overflow-hidden flex flex-col items-center justify-start select-none"
+        style={{
+          background:
+            'linear-gradient(180deg, #082a6b 0%, #0b3d99 16%, #1263d6 38%, #2e86f0 60%, #7db9f8 76%, #cfe8ff 88%, #f4faff 96%, #f5f6f8 100%)',
+        }}
+      >
+        <HeroCurtainBackground />
 
-      {/* Minimal Top Bar */}
-      <header className="relative z-10 w-full max-w-[960px] mx-auto px-5 sm:px-8 pt-6 pb-2 flex items-center justify-between gap-4">
-        <a
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate('/');
-          }}
-          className="inline-flex items-center gap-2 text-[#0b1530] hover:opacity-80 transition-opacity"
-        >
-          <AppsianMark size={22} />
-          <span className="font-display font-semibold text-[16px] tracking-[-0.02em]">
-            Appsian
-          </span>
-        </a>
+        <div className="relative z-10 w-full max-w-[960px] mx-auto flex flex-col items-center text-center">
+          {/* Top Logo + Optional Preview Badge */}
+          <div className="w-full flex items-center justify-center relative">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="flex items-center gap-2.5 cursor-pointer group text-left outline-none select-none border-0 bg-transparent p-0"
+              aria-label="Appsian Home"
+            >
+              <div className="transition-transform duration-200 group-hover:scale-105">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="260 296 694 569"
+                  fill="none"
+                  aria-label="Appsian"
+                  width={28}
+                  height={23}
+                  className="block shrink-0"
+                >
+                  <defs>
+                    <linearGradient id="demo-nav-logo-white-grad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor="#ffffff" />
+                      <stop offset="100%" stopColor="#bfe0ff" />
+                    </linearGradient>
+                  </defs>
+                  <path
+                    fill="url(#demo-nav-logo-white-grad)"
+                    d="M633 301 949 860H698L536 568C516 532 510 497 523 468 530 452 538 442 546 431Z"
+                  />
+                  <path
+                    fill="url(#demo-nav-logo-white-grad)"
+                    d="M265 860 323 766C345 732 366 708 395 690 430 666 490 656 534 687 562 708 574 732 576 752 579 780 575 797 567 815 562 826 556 834 552 842 548 852 544 857 538 860Z"
+                  />
+                </svg>
+              </div>
+              <span className="text-[20px] font-semibold tracking-[-0.01em] text-white leading-none">
+                Appsian
+              </span>
+            </button>
 
-        {isAdminPreview && (
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[12px] font-medium">
-            <Eye size={13} />
-            <span>Admin Preview Mode</span>
+            {isAdminPreview && (
+              <div className="sm:absolute sm:right-0 ml-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-300/20 border border-amber-200/50 text-white text-[11.5px] font-medium backdrop-blur-md">
+                <Eye size={13} />
+                <span>Admin Preview</span>
+              </div>
+            )}
           </div>
-        )}
-      </header>
 
-      {/* Main Centered Stage */}
-      <main className="relative z-10 flex-1 w-full max-w-[760px] mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col items-center justify-center">
+          {/* PERSONALIZED DEMO Glass Tag */}
+          {!loading && demo && (
+            <>
+              <div
+                className="mt-6 h-[28px] px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.08em] uppercase text-white"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.14)',
+                  border: '1px solid rgba(255, 255, 255, 0.28)',
+                  backdropFilter: 'blur(12px)',
+                  WebkitBackdropFilter: 'blur(12px)',
+                }}
+              >
+                <Sparkles size={12} className="text-[#6EEDC2]" />
+                <span>PERSONALIZED DEMO</span>
+              </div>
+
+              <h1 className="mt-5 font-display text-[clamp(30px,5vw,48px)] leading-[1.08] font-semibold text-white tracking-[-0.035em] max-w-[720px] drop-shadow-[0_2px_16px_rgba(8,42,107,0.28)]">
+                {demo.businessName}
+              </h1>
+
+              {demo.headline && (
+                <p className="mt-3 text-[16px] sm:text-[18px] text-white/90 font-medium leading-relaxed max-w-[580px]">
+                  {demo.headline}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* =================================================================
+          2. MAIN DEMO CARD (Overlaps the Blue Banner like BookingPage)
+         ================================================================= */}
+      <main className="relative z-10 flex-1 w-full max-w-[680px] mx-auto px-4 sm:px-6 -mt-[114px] md:-mt-[138px] pb-12 flex flex-col items-center">
         {loading ? (
-          <div className="w-full max-w-[540px] bg-white rounded-[26px] border border-black/[0.06] soft-card-shadow p-10 sm:p-14 flex flex-col items-center text-center">
+          <div className="w-full max-w-[540px] bg-white rounded-[28px] border border-[rgba(15,23,42,0.05)] shadow-[0_50px_100px_-50px_rgba(20,40,120,0.45),0_10px_30px_-18px_rgba(20,40,120,0.18)] p-10 sm:p-14 flex flex-col items-center text-center">
             <Loader2 size={28} className="text-[#2563EB] animate-spin mb-3" />
             <p className="text-[14px] text-[#5B5F68]">Loading live voice demo…</p>
           </div>
         ) : !demo ? (
-          <div className="w-full max-w-[540px] bg-white rounded-[26px] border border-black/[0.06] soft-card-shadow p-8 sm:p-12 text-center">
+          <div className="w-full max-w-[540px] bg-white rounded-[28px] border border-[rgba(15,23,42,0.05)] shadow-[0_50px_100px_-50px_rgba(20,40,120,0.45),0_10px_30px_-18px_rgba(20,40,120,0.18)] p-8 sm:p-12 text-center">
             <div className="w-12 h-12 rounded-full bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center mx-auto mb-4">
               <AlertCircle size={22} />
             </div>
@@ -356,40 +411,60 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
           </div>
         ) : (
           <div className="w-full flex flex-col items-center text-center">
-            {/* Top Tag + Business Name + Optional Headline */}
-            <SectionTag label="PERSONALIZED DEMO" icon="sparkles" variant="light" />
-
-            <h1 className="mt-5 font-display text-[32px] sm:text-[44px] leading-[1.1] font-semibold text-[#0b1530] tracking-[-0.035em] max-w-[680px]">
-              {demo.businessName}
-            </h1>
-
-            {demo.headline && (
-              <p className="mt-3 text-[16px] sm:text-[18px] text-[#4B5563] leading-relaxed max-w-[560px]">
-                {demo.headline}
-              </p>
-            )}
-
             {/* Main White Interactive Card */}
-            <div className="mt-8 w-full max-w-[540px] bg-white rounded-[26px] sm:rounded-[30px] border border-black/[0.06] soft-card-shadow p-7 sm:p-10 flex flex-col items-center">
-              {/* Animated Voice Orb */}
-              <div className="relative flex items-center justify-center w-[156px] h-[156px] sm:w-[172px] sm:h-[172px] my-1">
+            <div className="w-full max-w-[540px] bg-white rounded-[28px] sm:rounded-[32px] border border-[rgba(15,23,42,0.05)] shadow-[0_50px_100px_-50px_rgba(20,40,120,0.45),0_10px_30px_-18px_rgba(20,40,120,0.18)] p-7 sm:p-10 flex flex-col items-center">
+              {/* Interactive Voice Orb Button (Hover animates, Click triggers Initiate Call) */}
+              <button
+                type="button"
+                onClick={canInitiateFromMic ? handleInitiateCall : undefined}
+                disabled={!canInitiateFromMic}
+                aria-label={
+                  isConnecting
+                    ? 'Connecting voice call'
+                    : isLive
+                    ? 'Voice call live'
+                    : 'Initiate Call'
+                }
+                title={canInitiateFromMic ? 'Click to initiate call' : undefined}
+                className={`demo-mic-btn group/mic relative flex items-center justify-center w-[160px] h-[160px] sm:w-[176px] sm:h-[176px] my-1 rounded-full border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-[#2563EB] focus-visible:outline-offset-4 ${
+                  canInitiateFromMic ? 'cursor-pointer' : 'cursor-default'
+                }`}
+              >
                 {/* Ambient Outer Halo */}
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 rounded-full transition-all duration-150"
+                  className={`absolute inset-0 rounded-full transition-all duration-300 ${
+                    canInitiateFromMic
+                      ? 'group-hover/mic:scale-[1.2] group-hover/mic:opacity-100 opacity-85'
+                      : ''
+                  }`}
                   style={{
-                    transform: `scale(${dynamicOrbScale})`,
+                    transform: isLive ? `scale(${dynamicOrbScale})` : undefined,
                     background: isError
-                      ? 'radial-gradient(circle, rgba(239,68,68,0.18) 0%, rgba(239,68,68,0.03) 65%, transparent 100%)'
+                      ? 'radial-gradient(circle, rgba(239,68,68,0.2) 0%, rgba(239,68,68,0.04) 65%, transparent 100%)'
                       : isLive
-                      ? 'radial-gradient(circle, rgba(37,99,235,0.28) 0%, rgba(110,237,194,0.22) 48%, transparent 74%)'
+                      ? 'radial-gradient(circle, rgba(37,99,235,0.3) 0%, rgba(110,237,194,0.24) 48%, transparent 74%)'
                       : isConnecting
-                      ? 'radial-gradient(circle, rgba(37,99,235,0.22) 0%, rgba(125,185,248,0.14) 55%, transparent 75%)'
-                      : 'radial-gradient(circle, rgba(37,99,235,0.14) 0%, rgba(125,185,248,0.08) 55%, transparent 75%)',
+                      ? 'radial-gradient(circle, rgba(37,99,235,0.24) 0%, rgba(125,185,248,0.16) 55%, transparent 75%)'
+                      : 'radial-gradient(circle, rgba(37,99,235,0.18) 0%, rgba(125,185,248,0.1) 55%, transparent 75%)',
                   }}
                 />
 
-                {/* Expanding Pulse Ring when Connecting or Speaking */}
+                {/* Hover Expanding Ripple Rings when ready / ended / error */}
+                {!prefersReducedMotion && canInitiateFromMic && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="demo-mic-hover-ring pointer-events-none absolute inset-4 rounded-full border-2 border-[#2563EB]/35 opacity-0"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="demo-mic-hover-ring--delayed pointer-events-none absolute inset-4 rounded-full border border-[#6EEDC2]/50 opacity-0"
+                    />
+                  </>
+                )}
+
+                {/* Expanding Pulse Ring when Connecting or Live */}
                 {!prefersReducedMotion && (isConnecting || isLive) && (
                   <span
                     aria-hidden="true"
@@ -404,12 +479,16 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
 
                 {/* Core Orb Sphere */}
                 <div
-                  className="relative w-[108px] h-[108px] sm:w-[116px] sm:h-[116px] rounded-full flex items-center justify-center transition-all duration-200 shadow-[0_18px_40px_-14px_rgba(37,99,235,0.42)]"
+                  className={`relative w-[108px] h-[108px] sm:w-[116px] sm:h-[116px] rounded-full flex items-center justify-center transition-all duration-300 ${
+                    canInitiateFromMic
+                      ? 'group-hover/mic:scale-[1.08] group-active/mic:scale-[0.97] group-hover/mic:shadow-[0_22px_48px_-12px_rgba(37,99,235,0.62)]'
+                      : ''
+                  }`}
                   style={{
                     transform:
                       isLive && !prefersReducedMotion
                         ? `scale(${1 + Math.min(0.1, volumeLevel * 0.12)})`
-                        : 'scale(1)',
+                        : undefined,
                     background: isError
                       ? 'linear-gradient(155deg, #FEF2F2 0%, #FEE2E2 100%)'
                       : isLive
@@ -423,16 +502,16 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                   {isConnecting ? (
                     <Loader2 size={32} className="text-white animate-spin" />
                   ) : isError ? (
-                    <AlertCircle size={32} className="text-red-600" />
+                    <AlertCircle size={32} className="text-red-600 demo-mic-glyph" />
                   ) : isLive ? (
                     <div className="flex items-center gap-1.5" aria-hidden="true">
                       {[0.45, 0.85, 1, 0.75, 0.5].map((barWeight, idx) => {
                         const heightPx =
                           12 +
                           Math.round(
-                            (assistantSpeaking
+                            assistantSpeaking
                               ? 18 * barWeight
-                              : 8 + volumeLevel * 22 * barWeight)
+                              : 8 + volumeLevel * 22 * barWeight
                           );
                         return (
                           <span
@@ -444,12 +523,18 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                       })}
                     </div>
                   ) : isEnded ? (
-                    <CheckCircle2 size={32} className="text-white" />
+                    <CheckCircle2
+                      size={32}
+                      className="text-white demo-mic-glyph transition-transform duration-200"
+                    />
                   ) : (
-                    <Mic size={32} className="text-white" />
+                    <Mic
+                      size={32}
+                      className="text-white demo-mic-glyph transition-transform duration-200"
+                    />
                   )}
                 </div>
-              </div>
+              </button>
 
               {/* Live / Ended Status Line */}
               <div className="mt-3 min-h-[24px] flex items-center justify-center gap-2">
@@ -466,7 +551,7 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
                 )}
                 {isConnecting && (
                   <span className="text-[13px] font-medium text-[#2563EB]">
-                    Requesting microphone & connecting…
+                    Requesting microphone &amp; connecting…
                   </span>
                 )}
                 {isEnded && (
@@ -540,18 +625,19 @@ export const PublicVoiceDemoPage: React.FC<PublicVoiceDemoPageProps> = ({ slug }
               </div>
             </div>
 
-            {/* Optional Call-To-Action Button below the main card */}
+            {/* Optional Call-To-Action Button below the main card (Rainbow-bordered Black Button) */}
             {demo.showCta && safeCtaUrl && (
-              <div className="mt-6">
+              <div className="mt-7">
                 <a
                   href={safeCtaUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={handleCtaClick}
-                  className="inline-flex items-center justify-center gap-2 h-[46px] px-6 rounded-[14px] bg-white border border-black/[0.08] text-[#0b1530] text-[14.5px] font-medium hover:border-black/20 hover:bg-[#FAFAFC] transition-all shadow-[0_4px_14px_-6px_rgba(15,23,42,0.1)]"
+                  className="btn-rainbow-cta"
                 >
-                  <span>{demo.ctaText || 'Get Your AI Receptionist Like This'}</span>
-                  <ArrowUpRight size={15} className="text-[#2563EB]" />
+                  <span className="btn-rainbow-cta-inner">
+                    {demo.ctaText || 'Get Your AI Receptionist Like This'}
+                  </span>
                 </a>
               </div>
             )}
