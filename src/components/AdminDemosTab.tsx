@@ -769,6 +769,16 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                     <p className="mt-1 text-[11.5px] text-[#6B7280]">
                       {providerMeta.publicKeyHelp}
                     </p>
+                    {form.provider === 'vapi' &&
+                      form.publicApiKey.trim() &&
+                      form.assistantId.trim() &&
+                      form.publicApiKey.trim() === form.assistantId.trim() && (
+                        <p className="mt-1.5 text-[12px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-[9px] px-2.5 py-1.5">
+                          This looks identical to your Assistant ID. Copy your Vapi{' '}
+                          <strong>Public API Key</strong> from Vapi → Organization Settings → API
+                          Keys so browser calls authenticate cleanly.
+                        </p>
+                      )}
                   </div>
                 )}
 

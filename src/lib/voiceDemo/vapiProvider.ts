@@ -32,15 +32,16 @@ function extractErrorDetails(err: unknown): { message: string; code: string } {
   }
 
   const anyErr = err as Record<string, any>;
+  const status = Number(anyErr?.status || anyErr?.error?.status || 0);
   const name = String(anyErr?.name || '').toLowerCase();
   const rawMessage = String(
     anyErr?.error?.message ||
       anyErr?.errorMsg ||
       anyErr?.message ||
-      anyErr?.error ||
+      (typeof anyErr?.error === 'string' ? anyErr.error : '') ||
       ''
   ).trim();
-  const lower = `${name} ${rawMessage}`.toLowerCase();
+  const lower = `${name} ${rawMessage} ${status || ''}`.toLowerCase();
 
   if (
     name.includes('notallowed') ||
@@ -77,6 +78,8 @@ function extractErrorDetails(err: unknown): { message: string; code: string } {
   }
 
   if (
+    status === 401 ||
+    status === 403 ||
     lower.includes('unauthorized') ||
     lower.includes('forbidden') ||
     lower.includes('invalid key') ||
@@ -85,7 +88,7 @@ function extractErrorDetails(err: unknown): { message: string; code: string } {
   ) {
     return {
       message:
-        'This demo could not be authenticated with the voice provider. Please check the demo configuration.',
+        'Voice authentication failed (401). Confirm that this demo uses your Vapi Public API Key (not your Assistant ID or Private Key) and that Allowed Origins permits this domain.',
       code: 'auth_failed',
     };
   }
@@ -138,6 +141,14 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
     if (!publicApiKey || !assistantId) {
       const msg = 'This demo is missing its Vapi Assistant ID or Public Key configuration.';
       callbacks.onError(msg, 'missing_config');
+      return;
+    }
+
+    if (publicApiKey === assistantId) {
+      callbacks.onError(
+        'The Vapi Public API Key matches the Assistant ID. Update this demo in Admin with your Vapi Public API Key from Vapi Organization Settings -> API Keys.',
+        'auth_failed'
+      );
       return;
     }
 
@@ -203,26 +214,28 @@ export class VapiVoiceDemoAdapter implements VoiceDemoProviderAdapter {
         callbacks.onSpeechStateChange?.(false);
       });
 
-      vapi.on('call-start-failed', (evt) => {
-        if (this.disposed) return;
+      let failureNotified = false;
+      const reportFailure = (errObj: unknown) => {
+        if (this.disposed || this.endedExplicitly || failureNotified) return;
+        failureNotified = true;
         this.activeCall = false;
-        const parsed = extractErrorDetails(evt?.error || evt);
+        const parsed = extractErrorDetails(errObj);
         callbacks.onError(parsed.message, parsed.code);
+      };
+
+      vapi.on('call-start-failed', (evt) => {
+        reportFailure(evt?.error || evt);
       });
 
       vapi.on('error', (err) => {
-        if (this.disposed || this.endedExplicitly) return;
-        const parsed = extractErrorDetails(err);
-        // If call hasn't started or disconnected abnormally, bubble error
-        this.activeCall = false;
-        callbacks.onError(parsed.message, parsed.code);
+        reportFailure(err);
       });
 
       await vapi.start(assistantId);
     } catch (err) {
       if (this.disposed) return;
-      const parsed = extractErrorDetails(err);
       this.activeCall = false;
+      const parsed = extractErrorDetails(err);
       callbacks.onError(parsed.message, parsed.code);
     }
   }

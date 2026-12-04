@@ -721,12 +721,12 @@ function checkVercelDemoEventRateLimit(ip: string, slug: string, eventType: Demo
 
 const DEMO_PAGE_CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com https://c.daily.co",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://va.vercel-scripts.com https://c.daily.co",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: mediastream:",
-  "connect-src 'self' https://api.vapi.ai wss://*.vapi.ai https://*.daily.co wss://*.daily.co https://cdn.vapi.ai https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
+  "connect-src 'self' blob: data: https://api.vapi.ai wss://*.vapi.ai https://*.daily.co wss://*.daily.co https://cdn.vapi.ai https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
   "worker-src 'self' blob:",
   "frame-src 'self' https://*.daily.co",
   "object-src 'none'",
@@ -3540,7 +3540,7 @@ export default async function handler(req: any, res: any) {
 
     // 14. Public Voice Demo Page SSR Meta & Security Headers: GET /demo/:slug
     const demoPageMatch = pathname.match(/^\/demo\/([^/]+)$/);
-    if (demoPageMatch && method === 'GET') {
+    if (demoPageMatch && (method === 'GET' || method === 'HEAD')) {
       const slug = decodeURIComponent(demoPageMatch[1]).trim().toLowerCase();
       const html = await resolveHtmlTemplate(req);
       if (!html) return sendText(res, 404, 'Template not found.');
