@@ -101,6 +101,21 @@ function encryptDemoSecretConfig(secretObj: Record<string, string>) {
   };
 }
 
+function decryptDemoSecretConfig(payload: {
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}): Record<string, string> {
+  const key = deriveDemoEncryptionKey();
+  const iv = Buffer.from(payload.iv, 'base64');
+  const tag = Buffer.from(payload.tag, 'base64');
+  const ciphertext = Buffer.from(payload.ciphertext, 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  return JSON.parse(plaintext) as Record<string, string>;
+}
+
 // ---------- Firebase Auth ID Token Verification (Pure Node crypto, zero IAM/firebase-admin) ----------
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
@@ -719,6 +734,130 @@ function checkVercelDemoEventRateLimit(ip: string, slug: string, eventType: Demo
   return true;
 }
 
+const vercelRetellRateWindow = new Map<string, number[]>();
+function checkVercelRetellRateLimit(ip: string, slug: string): boolean {
+  const now = Date.now();
+  const windowMs = 5 * 60 * 1000;
+  const key = `${ip || 'unknown'}::${slug}`;
+  const recent = (vercelRetellRateWindow.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 20) return false;
+  recent.push(now);
+  vercelRetellRateWindow.set(key, recent);
+  return true;
+}
+
+function buildPublicDemoConfig(demo: any, options?: { previewMode?: boolean }) {
+  const cfg: Record<string, any> = {};
+  if (
+    (demo.provider === 'vapi' || demo.provider === 'retell') &&
+    demo.publicConfig?.publicApiKey
+  ) {
+    cfg.publicApiKey = demo.publicConfig.publicApiKey;
+  }
+  if (demo.provider === 'retell') {
+    cfg.hasServerAuth =
+      Boolean(demo.hasSecretConfig && demo.secretConfigEncrypted) ||
+      Boolean((process.env.RETELL_API_KEY || '').trim());
+  }
+  if (options?.previewMode) {
+    cfg.previewMode = true;
+  }
+  return cfg;
+}
+
+async function createVercelRetellWebCallSession(params: {
+  slug: string;
+  allowUnpublished?: boolean;
+}) {
+  const cleanSlug = String(params.slug || '').trim().toLowerCase();
+  if (!cleanSlug || validateDemoSlug(cleanSlug) !== null) {
+    return { ok: false as const, status: 404, error: 'Demo not found.' };
+  }
+  const store = await readDemosStore();
+  const demo = store.demos.find((d) => d.slug === cleanSlug);
+  if (!demo) {
+    return { ok: false as const, status: 404, error: 'Demo not found.' };
+  }
+  if (!params.allowUnpublished) {
+    const effective = getEffectiveDemoStatus(demo);
+    if (effective === 'revoked') {
+      return { ok: false as const, status: 410, error: 'This demo link has been revoked.' };
+    }
+    if (effective === 'expired') {
+      return { ok: false as const, status: 410, error: 'This demo link has expired.' };
+    }
+    if (effective !== 'published') {
+      return { ok: false as const, status: 404, error: 'This demo is not available.' };
+    }
+  }
+  if (demo.provider !== 'retell') {
+    return { ok: false as const, status: 400, error: 'This demo does not use the Retell provider.' };
+  }
+  const agentId = String(demo.assistantId || '').trim();
+  if (!agentId) {
+    return { ok: false as const, status: 400, error: 'Retell Agent ID is missing on this demo.' };
+  }
+  let retellApiKey = '';
+  if (demo.hasSecretConfig && demo.secretConfigEncrypted) {
+    try {
+      const decrypted = decryptDemoSecretConfig(demo.secretConfigEncrypted);
+      retellApiKey = String(decrypted?.apiKey || '').trim();
+    } catch {
+      return {
+        ok: false as const,
+        status: 500,
+        error:
+          'Stored Retell Server API Key could not be decrypted. Re-enter your Retell Server API Key in Admin and save.',
+      };
+    }
+  }
+  if (!retellApiKey) {
+    retellApiKey = String(process.env.RETELL_API_KEY || '').trim();
+  }
+  if (!retellApiKey) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: 'Retell Server API Key is not configured for this demo.',
+    };
+  }
+  const response = await fetch('https://api.retellai.com/v3/create-web-call', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${retellApiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ agent_id: agentId }),
+    signal: AbortSignal.timeout(12000),
+  });
+  const rawText = await response.text();
+  let parsed: any = {};
+  try {
+    parsed = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    parsed = {};
+  }
+  if (!response.ok || !parsed?.access_token || !parsed?.call_id) {
+    const msg =
+      String(parsed?.error_message || parsed?.message || parsed?.error || rawText || '').trim() ||
+      `Retell returned HTTP ${response.status}.`;
+    return {
+      ok: false as const,
+      status: response.status >= 400 && response.status < 600 ? response.status : 502,
+      error: msg,
+    };
+  }
+  return {
+    ok: true as const,
+    session: {
+      callId: String(parsed.call_id),
+      accessToken: String(parsed.access_token),
+      ...(Array.isArray(parsed.ice_servers) ? { iceServers: parsed.ice_servers } : {}),
+      ...(typeof parsed.transport === 'string' ? { transport: parsed.transport } : {}),
+    },
+  };
+}
+
 const DEMO_PAGE_CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://va.vercel-scripts.com https://c.daily.co",
@@ -726,7 +865,7 @@ const DEMO_PAGE_CSP = [
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: mediastream:",
-  "connect-src 'self' blob: data: https://api.vapi.ai wss://*.vapi.ai https://*.daily.co wss://*.daily.co https://cdn.vapi.ai https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
+  "connect-src 'self' blob: data: https://api.vapi.ai wss://*.vapi.ai https://*.daily.co wss://*.daily.co https://cdn.vapi.ai https://*.retellai.com wss://*.retellai.com https://*.livekit.cloud wss://*.livekit.cloud https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
   "worker-src 'self' blob:",
   "frame-src 'self' https://*.daily.co",
   "object-src 'none'",
@@ -3044,15 +3183,39 @@ export default async function handler(req: any, res: any) {
           headline: demo.headline || '',
           provider: demo.provider,
           assistantId: demo.assistantId,
-          publicConfig:
-            demo.provider === 'vapi' && demo.publicConfig?.publicApiKey
-              ? { publicApiKey: demo.publicConfig.publicApiKey }
-              : {},
+          publicConfig: buildPublicDemoConfig(demo),
           showCta: Boolean(demo.showCta),
           ctaText: demo.ctaText || 'Get Your AI Receptionist Like This',
           ctaUrl: demo.ctaUrl || '',
         },
       });
+    }
+
+    // Public Retell Web Call Session: POST /api/public/demos/:slug/retell-web-call
+    const pubRetellMatch = pathname.match(/^\/api\/public\/demos\/([^/]+)\/retell-web-call$/);
+    if (pubRetellMatch && method === 'POST') {
+      if (isBotUserAgent(req.headers['user-agent'])) {
+        return sendJson(res, 403, { ok: false, error: 'Automated requests are not permitted.' });
+      }
+      const slug = decodeURIComponent(pubRetellMatch[1]).trim().toLowerCase();
+      if (!checkVercelRetellRateLimit(getClientIp(req), slug)) {
+        return sendJson(res, 429, {
+          ok: false,
+          error: 'Too many demo call attempts. Please wait a minute and try again.',
+        });
+      }
+      try {
+        const result = await createVercelRetellWebCallSession({ slug, allowUnpublished: false });
+        if (result.ok === false) {
+          return sendJson(res, result.status, { ok: false, error: result.error });
+        }
+        return sendJson(res, 200, { ok: true, session: result.session });
+      } catch (err: any) {
+        return sendJson(res, 502, {
+          ok: false,
+          error: err?.message || 'Failed to initialize Retell web call.',
+        });
+      }
     }
 
     // Public Demo Event: POST /api/public/demos/:slug/events
@@ -3121,12 +3284,34 @@ export default async function handler(req: any, res: any) {
           headline: demo.headline || '',
           provider: demo.provider,
           assistantId: demo.assistantId,
-          publicConfig: demo.publicConfig || {},
+          publicConfig: buildPublicDemoConfig(demo, { previewMode: true }),
           showCta: Boolean(demo.showCta),
           ctaText: demo.ctaText || 'Get Your AI Receptionist Like This',
           ctaUrl: demo.ctaUrl || '',
         },
       });
+    }
+
+    // Admin Demo Preview Retell Web Call Session: POST /api/admin/demos/preview/:slug/retell-web-call
+    const adminRetellPreviewMatch = pathname.match(
+      /^\/api\/admin\/demos\/preview\/([^/]+)\/retell-web-call$/
+    );
+    if (adminRetellPreviewMatch && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      const slug = decodeURIComponent(adminRetellPreviewMatch[1]).trim().toLowerCase();
+      try {
+        const result = await createVercelRetellWebCallSession({ slug, allowUnpublished: true });
+        if (result.ok === false) {
+          return sendJson(res, result.status, { ok: false, error: result.error });
+        }
+        return sendJson(res, 200, { ok: true, session: result.session });
+      } catch (err: any) {
+        return sendJson(res, 502, {
+          ok: false,
+          error: err?.message || 'Failed to initialize Retell preview web call.',
+        });
+      }
     }
 
     // Admin Demo Detail / Update / Delete: /api/admin/demos/:id
@@ -3181,7 +3366,11 @@ export default async function handler(req: any, res: any) {
         const provider = ALLOWED_DEMO_PROVIDERS.includes(b?.provider) ? b.provider : 'vapi';
         const publicApiKey = typeof b?.publicApiKey === 'string' ? b.publicApiKey.trim().slice(0, 300) : '';
         const privateApiKey = typeof b?.privateApiKey === 'string' ? b.privateApiKey.trim().slice(0, 500) : '';
-        const nextSecret = privateApiKey ? encryptDemoSecretConfig({ apiKey: privateApiKey }) : existing.secretConfigEncrypted;
+        const nextSecret = privateApiKey
+          ? encryptDemoSecretConfig({ apiKey: privateApiKey })
+          : existing.provider === provider
+          ? existing.secretConfigEncrypted
+          : null;
         const wasPublished = existing.status === 'published';
         const slugChanged = existing.slug !== slug;
         const nowIso = new Date().toISOString();
@@ -3331,8 +3520,26 @@ export default async function handler(req: any, res: any) {
         if (!existing.businessName?.trim() || !existing.assistantId?.trim()) {
           return sendJson(res, 400, { ok: false, error: 'Business name and Assistant ID are required.' });
         }
-        if (existing.provider !== 'vapi' || !existing.publicConfig?.publicApiKey?.trim()) {
-          return sendJson(res, 400, { ok: false, error: 'Vapi Public API Key is required to publish.' });
+        if (existing.provider === 'vapi') {
+          if (!existing.publicConfig?.publicApiKey?.trim()) {
+            return sendJson(res, 400, { ok: false, error: 'Vapi Public API Key is required to publish.' });
+          }
+        } else if (existing.provider === 'retell') {
+          const hasServerKey =
+            Boolean(existing.hasSecretConfig && existing.secretConfigEncrypted) ||
+            Boolean((process.env.RETELL_API_KEY || '').trim());
+          const hasPublicKey = Boolean((existing.publicConfig?.publicApiKey || '').trim());
+          if (!hasServerKey && !hasPublicKey) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: 'Retell Server API Key or Retell Public Key is required to publish.',
+            });
+          }
+        } else {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Provider "${existing.provider}" browser live-call adapter is not enabled yet. Select Vapi or Retell AI.`,
+          });
         }
         if (existing.expiresAt && Date.parse(existing.expiresAt) <= Date.now()) {
           return sendJson(res, 400, { ok: false, error: 'Expiry date must be in the future.' });

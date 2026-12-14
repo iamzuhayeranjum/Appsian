@@ -36,6 +36,8 @@ import {
 import {
   ALLOWED_DEMO_EVENT_TYPES,
   checkDemoEventRateLimit,
+  checkRetellWebCallRateLimit,
+  createRetellWebCallSession,
   createVoiceDemo,
   deleteVoiceDemo,
   getAdminPreviewVoiceDemoBySlug,
@@ -1693,7 +1695,7 @@ export function mountResourceBackendRoutes(
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob: mediastream:",
-    "connect-src 'self' blob: data: https://api.vapi.ai wss://*.vapi.ai https://*.daily.co wss://*.daily.co https://cdn.vapi.ai https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
+    "connect-src 'self' blob: data: https://api.vapi.ai wss://*.vapi.ai https://*.daily.co wss://*.daily.co https://cdn.vapi.ai https://*.retellai.com wss://*.retellai.com https://*.livekit.cloud wss://*.livekit.cloud https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
     "worker-src 'self' blob:",
     "frame-src 'self' https://*.daily.co",
     "object-src 'none'",
@@ -1719,6 +1721,34 @@ export function mountResourceBackendRoutes(
       });
     }
     return res.status(200).json({ ok: true, demo: result.demo });
+  });
+
+  // Public Retell Web Call Session: POST /api/public/demos/:slug/retell-web-call
+  app.post('/api/public/demos/:slug/retell-web-call', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (isBotUserAgent(req.headers['user-agent'])) {
+      return res.status(403).json({ ok: false, error: 'Automated requests are not permitted.' });
+    }
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const ip = getClientIp(req);
+    if (!checkRetellWebCallRateLimit(ip, slug)) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Too many demo call attempts. Please wait a minute and try again.',
+      });
+    }
+    try {
+      const result = await createRetellWebCallSession({ slug, allowUnpublished: false });
+      if (result.ok === false) {
+        return res.status(result.status).json({ ok: false, error: result.error });
+      }
+      return res.status(200).json({ ok: true, session: result.session });
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        error: err?.message || 'Failed to initialize Retell web call.',
+      });
+    }
   });
 
   // Public Demo Event Tracking: POST /api/public/demos/:slug/events
@@ -1776,6 +1806,28 @@ export function mountResourceBackendRoutes(
         return res.status(404).json({ ok: false, error: 'Demo not found.' });
       }
       return res.status(200).json({ ok: true, demo });
+    }
+  );
+
+  // Admin Demo Preview Retell Web Call Session
+  app.post(
+    '/api/admin/demos/preview/:slug/retell-web-call',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      try {
+        const result = await createRetellWebCallSession({ slug, allowUnpublished: true });
+        if (result.ok === false) {
+          return res.status(result.status).json({ ok: false, error: result.error });
+        }
+        return res.status(200).json({ ok: true, session: result.session });
+      } catch (err: any) {
+        return res.status(502).json({
+          ok: false,
+          error: err?.message || 'Failed to initialize Retell preview web call.',
+        });
+      }
     }
   );
 

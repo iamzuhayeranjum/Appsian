@@ -236,6 +236,13 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
     if (form.provider === 'vapi' && !form.publicApiKey.trim()) {
       return 'Vapi Public API Key is required for live browser calls.';
     }
+    if (form.provider === 'retell') {
+      const keepsRetellServerKey =
+        selectedDemo?.provider === 'retell' && Boolean(selectedDemo?.hasSecretConfig);
+      if (!form.privateApiKey.trim() && !keepsRetellServerKey && !form.publicApiKey.trim()) {
+        return 'Enter a Retell Server API Key (recommended) or a Retell Public Key.';
+      }
+    }
     if (form.showCta) {
       if (!form.ctaText.trim()) {
         return 'CTA button text is required when the CTA button is enabled.';
@@ -742,10 +749,14 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                   </div>
                 )}
 
-                {providerMeta.credentialMode === 'public_key' && (
+                {(providerMeta.credentialMode === 'public_key' ||
+                  providerMeta.credentialMode === 'server_or_public_key') && (
                   <div>
                     <label className="block text-[13px] font-medium text-[#111827] mb-1.5">
-                      {providerMeta.publicKeyLabel} <span className="text-red-500">*</span>
+                      {providerMeta.publicKeyLabel}{' '}
+                      {providerMeta.credentialMode === 'public_key' && (
+                        <span className="text-red-500">*</span>
+                      )}
                     </label>
                     <div className="relative">
                       <input
@@ -788,7 +799,7 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                       <Lock size={13} className="text-[#6B7280]" />
                       <span>{providerMeta.optionalPrivateKeyLabel}</span>
                     </label>
-                    {selectedDemo?.hasSecretConfig && (
+                    {selectedDemo?.hasSecretConfig && selectedDemo.provider === form.provider && (
                       <span className="text-[11px] font-medium text-[#0F7A5A]">
                         Encrypted key stored on server
                       </span>
@@ -801,12 +812,20 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                       setForm((prev) => ({ ...prev, privateApiKey: e.target.value }))
                     }
                     placeholder={
-                      selectedDemo?.hasSecretConfig
+                      selectedDemo?.hasSecretConfig && selectedDemo.provider === form.provider
                         ? 'Leave blank to keep existing encrypted server key'
+                        : form.provider === 'retell'
+                        ? 'key_... (AES-256-GCM encrypted at rest on server — never exposed publicly)'
                         : 'Optional — AES-256-GCM encrypted at rest on server'
                     }
                     className="w-full h-[42px] px-3.5 rounded-[11px] bg-[#F5F6F8] border border-black/[0.06] text-[14px] font-mono text-[#111827] focus:outline-none focus:border-[#3555F0] focus:bg-white"
                   />
+                  {form.provider === 'retell' && (
+                    <p className="mt-1 text-[11.5px] text-[#6B7280]">
+                      Your Retell Server API Key stays encrypted on the server and mints a
+                      single-use call token when a visitor clicks Initiate Call.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1084,8 +1103,9 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                 </p>
                 <p className="mt-1">
                   Public demo pages connect directly from the prospect’s browser microphone to
-                  your configured AI assistant using Vapi’s Public Key and official Web SDK.
-                  Private server keys are never sent to public pages.
+                  your configured AI assistant via Vapi (Public Key) or Retell AI (server-minted
+                  short-lived web call token or Retell Public Key). Private server keys remain
+                  encrypted on the server and are never exposed on public pages.
                 </p>
               </div>
             </div>

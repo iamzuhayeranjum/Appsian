@@ -54,6 +54,8 @@ export interface EncryptedSecretPayload {
 
 export interface DemoPublicConfig {
   publicApiKey?: string;
+  hasServerAuth?: boolean;
+  previewMode?: boolean;
 }
 
 export interface VoiceAgentDemoRecord {
@@ -191,6 +193,19 @@ export function encryptDemoSecretConfig(secretObj: Record<string, string>): Encr
     tag: tag.toString('base64'),
     ciphertext: encrypted.toString('base64'),
   };
+}
+
+export function decryptDemoSecretConfig(
+  payload: EncryptedSecretPayload
+): Record<string, string> {
+  const key = deriveEncryptionKey();
+  const iv = Buffer.from(payload.iv, 'base64');
+  const tag = Buffer.from(payload.tag, 'base64');
+  const ciphertext = Buffer.from(payload.ciphertext, 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  return JSON.parse(plaintext) as Record<string, string>;
 }
 
 async function readStreamToString(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -444,9 +459,17 @@ function validateProviderFieldsForPublish(demo: VoiceAgentDemoRecord): void {
     if (!(demo.publicConfig?.publicApiKey || '').trim()) {
       throw new Error('Vapi Public API Key is required before publishing.');
     }
+  } else if (demo.provider === 'retell') {
+    const hasServerKey =
+      Boolean(demo.hasSecretConfig && demo.secretConfigEncrypted) ||
+      Boolean((process.env.RETELL_API_KEY || '').trim());
+    const hasPublicKey = Boolean((demo.publicConfig?.publicApiKey || '').trim());
+    if (!hasServerKey && !hasPublicKey) {
+      throw new Error('Retell Server API Key or Retell Public Key is required before publishing.');
+    }
   } else {
     throw new Error(
-      `Provider "${demo.provider}" browser live-call adapter is not enabled yet. Select Vapi to publish live browser voice demos.`
+      `Provider "${demo.provider}" browser live-call adapter is not enabled yet. Select Vapi or Retell AI to publish live browser voice demos.`
     );
   }
   if (demo.showCta) {
@@ -636,6 +659,28 @@ export async function getAdminVoiceDemoById(id: string): Promise<{
   };
 }
 
+function buildPublicDemoConfig(
+  demo: VoiceAgentDemoRecord,
+  options?: { previewMode?: boolean }
+): DemoPublicConfig {
+  const cfg: DemoPublicConfig = {};
+  if (
+    (demo.provider === 'vapi' || demo.provider === 'retell') &&
+    demo.publicConfig?.publicApiKey
+  ) {
+    cfg.publicApiKey = demo.publicConfig.publicApiKey;
+  }
+  if (demo.provider === 'retell') {
+    cfg.hasServerAuth =
+      Boolean(demo.hasSecretConfig && demo.secretConfigEncrypted) ||
+      Boolean((process.env.RETELL_API_KEY || '').trim());
+  }
+  if (options?.previewMode) {
+    cfg.previewMode = true;
+  }
+  return cfg;
+}
+
 export async function getAdminPreviewVoiceDemoBySlug(
   slug: string
 ): Promise<PublicVoiceDemoPayload | null> {
@@ -651,7 +696,7 @@ export async function getAdminPreviewVoiceDemoBySlug(
     headline: demo.headline,
     provider: demo.provider,
     assistantId: demo.assistantId,
-    publicConfig: demo.publicConfig,
+    publicConfig: buildPublicDemoConfig(demo, { previewMode: true }),
     showCta: demo.showCta,
     ctaText: demo.ctaText,
     ctaUrl: demo.ctaUrl,
@@ -737,7 +782,9 @@ export async function updateVoiceDemo(params: {
 
     const nextSecretEncrypted = normalized.privateApiKey
       ? encryptDemoSecretConfig({ apiKey: normalized.privateApiKey })
-      : existing.secretConfigEncrypted;
+      : existing.provider === normalized.provider
+      ? existing.secretConfigEncrypted
+      : null;
 
     const nowIso = new Date().toISOString();
     const nextStatus: VoiceDemoStatus = wasPublished ? 'unpublished' : existing.status;
@@ -941,13 +988,147 @@ export async function getPublicVoiceDemoBySlug(rawSlug: string): Promise<
       headline: demo.headline,
       provider: demo.provider,
       assistantId: demo.assistantId,
-      publicConfig:
-        demo.provider === 'vapi' && demo.publicConfig?.publicApiKey
-          ? { publicApiKey: demo.publicConfig.publicApiKey }
-          : {},
+      publicConfig: buildPublicDemoConfig(demo),
       showCta: demo.showCta,
       ctaText: demo.ctaText,
       ctaUrl: demo.ctaUrl,
+    },
+  };
+}
+
+const retellWebCallRateWindow = new Map<string, number[]>();
+
+export function checkRetellWebCallRateLimit(ipAddress: string, slug: string): boolean {
+  const now = Date.now();
+  const windowMs = 5 * 60 * 1000;
+  const key = `${ipAddress || 'unknown'}::${slug}`;
+  const recent = (retellWebCallRateWindow.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 20) {
+    retellWebCallRateWindow.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  retellWebCallRateWindow.set(key, recent);
+  if (retellWebCallRateWindow.size > 4000) {
+    for (const [k, list] of retellWebCallRateWindow.entries()) {
+      if (list.every((ts) => now - ts >= windowMs)) {
+        retellWebCallRateWindow.delete(k);
+      }
+    }
+  }
+  return true;
+}
+
+export async function createRetellWebCallSession(params: {
+  slug: string;
+  allowUnpublished?: boolean;
+}): Promise<{
+  ok: true;
+  session: {
+    callId: string;
+    accessToken: string;
+    iceServers?: unknown[];
+    transport?: string;
+  };
+} | {
+  ok: false;
+  status: number;
+  error: string;
+}> {
+  const cleanSlug = String(params.slug || '').trim().toLowerCase();
+  if (!cleanSlug || validateDemoSlug(cleanSlug) !== null) {
+    return { ok: false, status: 404, error: 'Demo not found.' };
+  }
+
+  const store = await readDemosStore();
+  const demo = store.demos.find((d) => d.slug === cleanSlug);
+  if (!demo) {
+    return { ok: false, status: 404, error: 'Demo not found.' };
+  }
+
+  if (!params.allowUnpublished) {
+    const effective = getEffectiveDemoStatus(demo);
+    if (effective === 'revoked') {
+      return { ok: false, status: 410, error: 'This demo link has been revoked.' };
+    }
+    if (effective === 'expired') {
+      return { ok: false, status: 410, error: 'This demo link has expired.' };
+    }
+    if (effective !== 'published') {
+      return { ok: false, status: 404, error: 'This demo is not available.' };
+    }
+  }
+
+  if (demo.provider !== 'retell') {
+    return { ok: false, status: 400, error: 'This demo does not use the Retell provider.' };
+  }
+
+  const agentId = String(demo.assistantId || '').trim();
+  if (!agentId) {
+    return { ok: false, status: 400, error: 'Retell Agent ID is missing on this demo.' };
+  }
+
+  let retellApiKey = '';
+  if (demo.hasSecretConfig && demo.secretConfigEncrypted) {
+    try {
+      const decrypted = decryptDemoSecretConfig(demo.secretConfigEncrypted);
+      retellApiKey = String(decrypted?.apiKey || '').trim();
+    } catch {
+      return {
+        ok: false,
+        status: 500,
+        error:
+          'Stored Retell Server API Key could not be decrypted. Re-enter your Retell Server API Key in Admin and save.',
+      };
+    }
+  }
+  if (!retellApiKey) {
+    retellApiKey = String(process.env.RETELL_API_KEY || '').trim();
+  }
+  if (!retellApiKey) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Retell Server API Key is not configured for this demo.',
+    };
+  }
+
+  const response = await fetch('https://api.retellai.com/v3/create-web-call', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${retellApiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ agent_id: agentId }),
+    signal: AbortSignal.timeout(12000),
+  });
+
+  const rawText = await response.text();
+  let parsed: any = {};
+  try {
+    parsed = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    parsed = {};
+  }
+
+  if (!response.ok || !parsed?.access_token || !parsed?.call_id) {
+    const msg =
+      String(parsed?.error_message || parsed?.message || parsed?.error || rawText || '').trim() ||
+      `Retell returned HTTP ${response.status}.`;
+    return {
+      ok: false,
+      status: response.status >= 400 && response.status < 600 ? response.status : 502,
+      error: msg,
+    };
+  }
+
+  return {
+    ok: true,
+    session: {
+      callId: String(parsed.call_id),
+      accessToken: String(parsed.access_token),
+      ...(Array.isArray(parsed.ice_servers) ? { iceServers: parsed.ice_servers } : {}),
+      ...(typeof parsed.transport === 'string' ? { transport: parsed.transport } : {}),
     },
   };
 }

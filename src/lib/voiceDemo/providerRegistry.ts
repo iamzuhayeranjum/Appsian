@@ -1,3 +1,4 @@
+import { RetellVoiceDemoAdapter } from './retellProvider';
 import type {
   PublicVoiceDemoPayload,
   VoiceDemoAdapterCallbacks,
@@ -24,15 +25,17 @@ export const VOICE_DEMO_PROVIDERS: Record<VoiceDemoProviderId, VoiceDemoProvider
   },
   retell: {
     id: 'retell',
-    label: 'Retell AI (Coming Soon)',
-    browserLiveSupported: false,
+    label: 'Retell AI (Live Web SDK)',
+    browserLiveSupported: true,
     assistantIdLabel: 'Retell Agent ID',
-    assistantIdPlaceholder: 'e.g. agent_...',
-    assistantIdHelp: 'Retell agent identifier.',
-    credentialMode: 'server_session',
-    optionalPrivateKeyLabel: 'Retell Server API Key (encrypted at rest)',
-    futureSupportNote:
-      'Retell web calls require a server-minted short-lived call access token. Use Vapi to publish live browser demos today.',
+    assistantIdPlaceholder: 'e.g. agent_3f8a9c2b...',
+    assistantIdHelp: 'The Agent ID from your Retell AI dashboard.',
+    credentialMode: 'server_or_public_key',
+    publicKeyLabel: 'Retell Public Key (optional if Server API Key is set)',
+    publicKeyPlaceholder: 'Optional: key_public_... from Retell API Keys → Public Keys',
+    publicKeyHelp:
+      'Use either a Retell Server API Key (recommended — our server mints short-lived call tokens without exposing your key) or a domain-restricted Retell Public Key.',
+    optionalPrivateKeyLabel: 'Retell Server API Key (recommended, encrypted at rest)',
   },
   elevenlabs: {
     id: 'elevenlabs',
@@ -44,7 +47,7 @@ export const VOICE_DEMO_PROVIDERS: Record<VoiceDemoProviderId, VoiceDemoProvider
     credentialMode: 'server_session',
     optionalPrivateKeyLabel: 'ElevenLabs API Key (encrypted at rest)',
     futureSupportNote:
-      'ElevenLabs private agents use signed WebSocket session URLs minted on the server. Use Vapi to publish live browser demos today.',
+      'ElevenLabs private agents use signed WebSocket session URLs minted on the server. Use Vapi or Retell AI to publish live browser demos today.',
   },
 };
 
@@ -68,6 +71,9 @@ export function createVoiceDemoProviderAdapter(
 ): VoiceDemoProviderAdapter {
   if (providerId === 'vapi') {
     return new VapiVoiceDemoAdapter();
+  }
+  if (providerId === 'retell') {
+    return new RetellVoiceDemoAdapter();
   }
   return new UnsupportedProviderAdapter(providerId);
 }

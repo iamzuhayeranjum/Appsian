@@ -23,6 +23,8 @@ export type VoiceDemoEventType =
 
 export interface DemoPublicConfig {
   publicApiKey?: string;
+  hasServerAuth?: boolean;
+  previewMode?: boolean;
 }
 
 export interface PublicVoiceDemoPayload {
@@ -104,7 +106,7 @@ export interface VoiceDemoProviderMetadata {
   assistantIdLabel: string;
   assistantIdPlaceholder: string;
   assistantIdHelp: string;
-  credentialMode: 'public_key' | 'server_session';
+  credentialMode: 'public_key' | 'server_session' | 'server_or_public_key';
   publicKeyLabel?: string;
   publicKeyPlaceholder?: string;
   publicKeyHelp?: string;
