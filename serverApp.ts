@@ -44,6 +44,7 @@ import {
   getAdminVoiceDemoById,
   getPublicVoiceDemoBySlug,
   listAdminVoiceDemos,
+  parseDemoDeviceType,
   publishVoiceDemo,
   recordPublicVoiceDemoEvent,
   revokeVoiceDemo,
@@ -1771,10 +1772,12 @@ export function mountResourceBackendRoutes(
       }
       const reasonCode =
         typeof req.body?.reasonCode === 'string' ? req.body.reasonCode : undefined;
+      const deviceType = parseDemoDeviceType(req.headers['user-agent']);
       const result = await recordPublicVoiceDemoEvent({
         slug,
         eventType,
         reasonCode,
+        deviceType,
       });
       if (!result.recorded) {
         return res.status(404).json({ ok: false, error: 'Demo unavailable.' });

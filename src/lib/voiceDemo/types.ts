@@ -40,12 +40,27 @@ export interface PublicVoiceDemoPayload {
   ctaUrl: string;
 }
 
+export type DemoDeviceType = 'Mobile' | 'Tablet' | 'Desktop';
+
 export interface DemoAnalyticsCounts {
   pageViews: number;
   callsStarted: number;
   callsCompleted: number;
   ctaClicks: number;
   callsFailed: number;
+  lastViewedAt?: string | null;
+}
+
+export interface VoiceDemoEventRecord {
+  id: string;
+  demoId: string;
+  eventType: VoiceDemoEventType;
+  createdAt: string;
+  metadata?: {
+    reasonCode?: string;
+    provider?: string;
+    deviceType?: DemoDeviceType;
+  };
 }
 
 export interface VoiceDemoAuditRecord {

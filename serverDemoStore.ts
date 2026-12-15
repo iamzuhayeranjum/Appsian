@@ -79,6 +79,8 @@ export interface VoiceAgentDemoRecord {
   updatedAt: string;
 }
 
+export type DemoDeviceType = 'Mobile' | 'Tablet' | 'Desktop';
+
 export interface VoiceAgentDemoEventRecord {
   id: string;
   demoId: string;
@@ -88,6 +90,19 @@ export interface VoiceAgentDemoEventRecord {
   metadata: {
     reasonCode?: string;
     provider?: string;
+    deviceType?: DemoDeviceType;
+  };
+}
+
+export interface SanitizedDemoEventRecord {
+  id: string;
+  demoId: string;
+  eventType: VoiceDemoEventType;
+  createdAt: string;
+  metadata: {
+    reasonCode?: string;
+    provider?: string;
+    deviceType?: DemoDeviceType;
   };
 }
 
@@ -106,6 +121,7 @@ export interface DemoAnalyticsCounts {
   callsCompleted: number;
   ctaClicks: number;
   callsFailed: number;
+  lastViewedAt: string | null;
 }
 
 export interface SanitizedAdminDemo extends Omit<VoiceAgentDemoRecord, 'secretConfigEncrypted'> {
@@ -414,11 +430,20 @@ function computeAnalyticsByDemoId(
         callsCompleted: 0,
         ctaClicks: 0,
         callsFailed: 0,
+        lastViewedAt: null,
       };
       map.set(ev.demoId, counts);
     }
-    if (ev.eventType === 'page_view') counts.pageViews += 1;
-    else if (ev.eventType === 'demo_started') counts.callsStarted += 1;
+    if (ev.eventType === 'page_view') {
+      counts.pageViews += 1;
+      if (ev.createdAt) {
+        const currentTs = counts.lastViewedAt ? Date.parse(counts.lastViewedAt) : -1;
+        const evTs = Date.parse(ev.createdAt);
+        if (!counts.lastViewedAt || (!Number.isNaN(evTs) && evTs > currentTs)) {
+          counts.lastViewedAt = ev.createdAt;
+        }
+      }
+    } else if (ev.eventType === 'demo_started') counts.callsStarted += 1;
     else if (ev.eventType === 'demo_completed') counts.callsCompleted += 1;
     else if (ev.eventType === 'contact_clicked') counts.ctaClicks += 1;
     else if (ev.eventType === 'call_failed') counts.callsFailed += 1;
@@ -440,6 +465,7 @@ function sanitizeDemoForAdmin(
       callsCompleted: 0,
       ctaClicks: 0,
       callsFailed: 0,
+      lastViewedAt: null,
     },
   };
 }
@@ -645,6 +671,7 @@ export async function listAdminVoiceDemos(): Promise<{
 export async function getAdminVoiceDemoById(id: string): Promise<{
   demo: SanitizedAdminDemo;
   auditLog: VoiceDemoAuditRecord[];
+  recentEvents: SanitizedDemoEventRecord[];
 }> {
   const store = await readDemosStore();
   const demo = store.demos.find((d) => d.id === id);
@@ -653,9 +680,25 @@ export async function getAdminVoiceDemoById(id: string): Promise<{
   }
   const analyticsMap = computeAnalyticsByDemoId(store.events);
   const demoAudit = store.auditLog.filter((a) => a.demoId === id).slice(0, 50);
+  const recentEvents: SanitizedDemoEventRecord[] = store.events
+    .filter((e) => e.demoId === id)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .slice(0, 120)
+    .map((e) => ({
+      id: e.id,
+      demoId: e.demoId,
+      eventType: e.eventType,
+      createdAt: e.createdAt,
+      metadata: {
+        ...(e.metadata?.provider ? { provider: e.metadata.provider } : {}),
+        ...(e.metadata?.reasonCode ? { reasonCode: e.metadata.reasonCode } : {}),
+        ...(e.metadata?.deviceType ? { deviceType: e.metadata.deviceType } : {}),
+      },
+    }));
   return {
     demo: sanitizeDemoForAdmin(demo, analyticsMap),
     auditLog: demoAudit,
+    recentEvents,
   };
 }
 
@@ -1133,10 +1176,25 @@ export async function createRetellWebCallSession(params: {
   };
 }
 
+export function parseDemoDeviceType(
+  userAgent?: string | string[]
+): DemoDeviceType | undefined {
+  const ua = Array.isArray(userAgent) ? userAgent[0] : userAgent;
+  if (typeof ua !== 'string' || !ua.trim()) return undefined;
+  if (/ipad|tablet|playbook|silk|(android(?!.*mobile))/i.test(ua)) {
+    return 'Tablet';
+  }
+  if (/mobile|iphone|ipod|android|blackberry|iemobile|opera mini/i.test(ua)) {
+    return 'Mobile';
+  }
+  return 'Desktop';
+}
+
 export async function recordPublicVoiceDemoEvent(params: {
   slug: string;
   eventType: VoiceDemoEventType;
   reasonCode?: string;
+  deviceType?: DemoDeviceType;
 }): Promise<{ recorded: boolean; status?: string }> {
   const cleanSlug = String(params.slug || '').trim().toLowerCase();
   if (!cleanSlug || !ALLOWED_DEMO_EVENT_TYPES.includes(params.eventType)) {
@@ -1155,6 +1213,13 @@ export async function recordPublicVoiceDemoEvent(params: {
         ? params.reasonCode.replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 60)
         : '';
 
+    const safeDevice: DemoDeviceType | undefined =
+      params.deviceType === 'Mobile' ||
+      params.deviceType === 'Tablet' ||
+      params.deviceType === 'Desktop'
+        ? params.deviceType
+        : undefined;
+
     store.events.unshift({
       id: `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
       demoId: demo.id,
@@ -1164,6 +1229,7 @@ export async function recordPublicVoiceDemoEvent(params: {
       metadata: {
         provider: demo.provider,
         ...(safeReason ? { reasonCode: safeReason } : {}),
+        ...(safeDevice ? { deviceType: safeDevice } : {}),
       },
     });
 

@@ -1,17 +1,21 @@
 import { auth } from './firebase';
 import type {
+  DemoDeviceType,
   PublicVoiceDemoPayload,
   SanitizedAdminDemo,
   VoiceDemoAuditRecord,
+  VoiceDemoEventRecord,
   VoiceDemoEventType,
   VoiceDemoProviderId,
 } from './voiceDemo/types';
 
 export type {
   DemoAnalyticsCounts,
+  DemoDeviceType,
   PublicVoiceDemoPayload,
   SanitizedAdminDemo,
   VoiceDemoAuditRecord,
+  VoiceDemoEventRecord,
   VoiceDemoEventType,
   VoiceDemoProviderId,
   VoiceDemoStatus,
@@ -146,6 +150,7 @@ export async function listAdminDemos(): Promise<{
 export async function getAdminDemoDetail(id: string): Promise<{
   demo: SanitizedAdminDemo;
   auditLog: VoiceDemoAuditRecord[];
+  recentEvents: VoiceDemoEventRecord[];
 }> {
   const headers = await getAdminAuthHeaders();
   const res = await fetch(`/api/admin/demos/${encodeURIComponent(id)}`, {
@@ -160,6 +165,7 @@ export async function getAdminDemoDetail(id: string): Promise<{
   return {
     demo: data.demo,
     auditLog: Array.isArray(data.auditLog) ? data.auditLog : [],
+    recentEvents: Array.isArray(data.recentEvents) ? data.recentEvents : [],
   };
 }
 

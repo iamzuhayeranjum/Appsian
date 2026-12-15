@@ -4,6 +4,7 @@ import {
   Ban,
   BarChart3,
   Check,
+  Clock,
   Copy,
   ExternalLink,
   Eye,
@@ -12,6 +13,7 @@ import {
   History,
   Lock,
   Mic,
+  Monitor,
   MousePointerClick,
   PhoneCall,
   PhoneIncoming,
@@ -19,6 +21,8 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Smartphone,
+  Tablet,
   Trash2,
 } from 'lucide-react';
 import { VOICE_DEMO_PROVIDERS } from '../lib/voiceDemo/providerRegistry';
@@ -37,6 +41,8 @@ import {
   type DemoFormInput,
   type SanitizedAdminDemo,
   type VoiceDemoAuditRecord,
+  type VoiceDemoEventRecord,
+  type VoiceDemoEventType,
   type VoiceDemoProviderId,
   type VoiceDemoStatus,
 } from '../lib/voiceDemos';
@@ -60,6 +66,75 @@ function formatDateTime(iso?: string | null): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function formatDateTimeWithSeconds(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function formatRelativeTime(iso?: string | null): string {
+  if (!iso) return 'Never';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '—';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return formatDateTime(iso);
+}
+
+function eventDisplayMeta(eventType: VoiceDemoEventType): {
+  label: string;
+  badgeCls: string;
+  Icon: React.ComponentType<{ size?: number; className?: string }>;
+} {
+  switch (eventType) {
+    case 'page_view':
+      return {
+        label: 'Page Viewed',
+        badgeCls: 'bg-[#EEF4FF] text-[#1D4ED8] border-[#BFDBFE]',
+        Icon: Eye,
+      };
+    case 'demo_started':
+      return {
+        label: 'Call Started',
+        badgeCls: 'bg-[#E8FAF1] text-[#0F7A5A] border-[#A7F3D0]',
+        Icon: PhoneIncoming,
+      };
+    case 'demo_completed':
+      return {
+        label: 'Call Completed',
+        badgeCls: 'bg-gray-100 text-[#111827] border-gray-200',
+        Icon: PhoneCall,
+      };
+    case 'contact_clicked':
+      return {
+        label: 'CTA Clicked',
+        badgeCls: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+        Icon: MousePointerClick,
+      };
+    case 'call_failed':
+    default:
+      return {
+        label: 'Call Failed',
+        badgeCls: 'bg-red-50 text-red-700 border-red-200',
+        Icon: AlertTriangle,
+      };
+  }
 }
 
 function toDatetimeLocalValue(iso?: string | null): string {
@@ -141,6 +216,9 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
   const [showPublicKey, setShowPublicKey] = useState(false);
 
   const [selectedAudit, setSelectedAudit] = useState<VoiceDemoAuditRecord[]>([]);
+  const [recentEvents, setRecentEvents] = useState<VoiceDemoEventRecord[]>([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventFilter, setEventFilter] = useState<'views' | 'all'>('views');
   const [confirmAction, setConfirmAction] = useState<'revoke' | 'delete' | null>(null);
 
   const selectedDemo = useMemo(
@@ -157,9 +235,27 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
       setForm(createEmptyDemoFormInput());
       setSlugManuallyEdited(false);
       setSelectedAudit([]);
+      setRecentEvents([]);
       return;
     }
   }, [demos, selectedId]);
+
+  const loadDemoDetail = async (id: string, fallbackDemo?: SanitizedAdminDemo) => {
+    setEventsLoading(true);
+    try {
+      const detail = await getAdminDemoDetail(id);
+      setForm(demoToFormInput(detail.demo));
+      setSelectedAudit(detail.auditLog);
+      setRecentEvents(detail.recentEvents);
+    } catch {
+      if (fallbackDemo) {
+        setSelectedAudit(auditLog.filter((a) => a.demoId === fallbackDemo.id));
+      }
+      setRecentEvents([]);
+    } finally {
+      setEventsLoading(false);
+    }
+  };
 
   const handleSelectDemo = async (demo: SanitizedAdminDemo) => {
     setSelectedId(demo.id);
@@ -167,12 +263,14 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
     setSlugManuallyEdited(true);
     setFormError(null);
     setConfirmAction(null);
-    try {
-      const detail = await getAdminDemoDetail(demo.id);
-      setForm(demoToFormInput(detail.demo));
-      setSelectedAudit(detail.auditLog);
-    } catch {
-      setSelectedAudit(auditLog.filter((a) => a.demoId === demo.id));
+    setRecentEvents([]);
+    await loadDemoDetail(demo.id, demo);
+  };
+
+  const handleRefreshAll = async () => {
+    await onRefresh();
+    if (selectedId) {
+      await loadDemoDetail(selectedId);
     }
   };
 
@@ -183,6 +281,7 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
     setFormError(null);
     setConfirmAction(null);
     setSelectedAudit([]);
+    setRecentEvents([]);
   };
 
   const filteredDemos = useMemo(() => {
@@ -303,12 +402,7 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
       setSelectedId(savedDemo.id);
       setForm(demoToFormInput(savedDemo));
       setSlugManuallyEdited(true);
-      try {
-        const detail = await getAdminDemoDetail(savedDemo.id);
-        setSelectedAudit(detail.auditLog);
-      } catch {
-        // Ignore audit refresh failure
-      }
+      await loadDemoDetail(savedDemo.id, savedDemo);
     } catch (err: any) {
       setFormError(err?.message || 'Failed to save demo.');
     } finally {
@@ -347,8 +441,7 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
 
       await onRefresh();
       setForm(demoToFormInput(updated));
-      const detail = await getAdminDemoDetail(updated.id);
-      setSelectedAudit(detail.auditLog);
+      await loadDemoDetail(updated.id, updated);
     } catch (err: any) {
       setFormError(err?.message || `Failed to ${action} demo.`);
     } finally {
@@ -385,11 +478,11 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => void onRefresh()}
-            disabled={loading}
+            onClick={() => void handleRefreshAll()}
+            disabled={loading || eventsLoading}
             className="h-[40px] px-3.5 rounded-[11px] bg-white border border-black/10 text-[13px] font-medium text-[#374151] hover:bg-gray-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            <RefreshCw size={14} className={loading || eventsLoading ? 'animate-spin' : ''} />
             <span>Refresh</span>
           </button>
 
@@ -504,11 +597,15 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                       /demo/{d.slug}
                     </p>
 
-                    <div className="mt-2 flex items-center justify-between text-[11.5px] text-[#6B7280]">
+                    <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px] text-[#6B7280]">
                       <span className="uppercase tracking-wide font-medium text-[#4B5563]">
                         {d.provider}
                       </span>
-                      <span>Updated {formatDateTime(d.updatedAt)}</span>
+                      <span className="truncate">
+                        {d.analytics.lastViewedAt
+                          ? `Viewed ${formatRelativeTime(d.analytics.lastViewedAt)}`
+                          : `Updated ${formatDateTime(d.updatedAt)}`}
+                      </span>
                     </div>
                   </button>
                 );
@@ -1006,90 +1103,210 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
           </div>
 
           {/* Analytics Summary for Selected Demo */}
-          {selectedDemo && (
-            <div className="bg-white rounded-[22px] border border-black/[0.06] p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <BarChart3 size={16} className="text-[#3555F0]" />
-                  <h3 className="text-[15.5px] font-semibold text-[#111827]">
-                    Demo Analytics
-                  </h3>
-                </div>
-                <span className="text-[12px] text-[#6B7280]">
-                  Anonymous event counters · No visitor PII or audio recorded
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                {[
-                  {
-                    label: 'Page Views',
-                    value: selectedDemo.analytics.pageViews,
-                    icon: Eye,
-                  },
-                  {
-                    label: 'Calls Started',
-                    value: selectedDemo.analytics.callsStarted,
-                    icon: PhoneIncoming,
-                  },
-                  {
-                    label: 'Calls Completed',
-                    value: selectedDemo.analytics.callsCompleted,
-                    icon: PhoneCall,
-                  },
-                  {
-                    label: 'CTA Clicks',
-                    value: selectedDemo.analytics.ctaClicks,
-                    icon: MousePointerClick,
-                  },
-                  {
-                    label: 'Call Failures',
-                    value: selectedDemo.analytics.callsFailed,
-                    icon: AlertTriangle,
-                  },
-                ].map((metric) => {
-                  const Icon = metric.icon;
-                  return (
-                    <div
-                      key={metric.label}
-                      className="rounded-[14px] bg-[#F5F6F8] border border-black/[0.05] p-3.5"
-                    >
-                      <div className="flex items-center justify-between text-[#6B7280]">
-                        <span className="text-[11.5px] font-medium">{metric.label}</span>
-                        <Icon size={13} />
-                      </div>
-                      <div className="mt-1.5 text-[22px] font-semibold text-[#111827] tabular-nums">
-                        {metric.value}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Audit History */}
-              {selectedAudit.length > 0 && (
-                <div className="pt-3 border-t border-black/[0.06]">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#6B7280] mb-2.5">
-                    <History size={13} />
-                    <span>Activity History</span>
+          {selectedDemo && (() => {
+            const viewEvents = recentEvents.filter((ev) => ev.eventType === 'page_view');
+            const displayedEvents = eventFilter === 'views' ? viewEvents : recentEvents;
+            return (
+              <div className="bg-white rounded-[22px] border border-black/[0.06] p-5 sm:p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BarChart3 size={16} className="text-[#3555F0]" />
+                    <h3 className="text-[15.5px] font-semibold text-[#111827]">
+                      Demo Analytics
+                    </h3>
                   </div>
-                  <div className="max-h-[180px] overflow-y-auto space-y-2">
-                    {selectedAudit.map((entry) => (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#6B7280]">
+                    <span className="inline-flex items-center gap-1 text-[#374151] font-medium">
+                      <Clock size={12} className="text-[#3555F0]" />
+                      <span>
+                        Last viewed:{' '}
+                        {selectedDemo.analytics.lastViewedAt
+                          ? `${formatRelativeTime(
+                              selectedDemo.analytics.lastViewedAt
+                            )} (${formatDateTimeWithSeconds(
+                              selectedDemo.analytics.lastViewedAt
+                            )})`
+                          : 'Never'}
+                      </span>
+                    </span>
+                    <span className="hidden sm:inline text-black/15">|</span>
+                    <span>Anonymous counters · No visitor PII or audio recorded</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  {[
+                    {
+                      label: 'Page Views',
+                      value: selectedDemo.analytics.pageViews,
+                      icon: Eye,
+                    },
+                    {
+                      label: 'Calls Started',
+                      value: selectedDemo.analytics.callsStarted,
+                      icon: PhoneIncoming,
+                    },
+                    {
+                      label: 'Calls Completed',
+                      value: selectedDemo.analytics.callsCompleted,
+                      icon: PhoneCall,
+                    },
+                    {
+                      label: 'CTA Clicks',
+                      value: selectedDemo.analytics.ctaClicks,
+                      icon: MousePointerClick,
+                    },
+                    {
+                      label: 'Call Failures',
+                      value: selectedDemo.analytics.callsFailed,
+                      icon: AlertTriangle,
+                    },
+                  ].map((metric) => {
+                    const Icon = metric.icon;
+                    return (
                       <div
-                        key={entry.id}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[12.5px] py-1.5 px-3 rounded-[10px] bg-[#F9FAFB] border border-black/[0.04]"
+                        key={metric.label}
+                        className="rounded-[14px] bg-[#F5F6F8] border border-black/[0.05] p-3.5"
                       >
-                        <span className="text-[#111827]">{entry.summary}</span>
-                        <span className="text-[11.5px] text-[#6B7280] shrink-0">
-                          {formatDateTime(entry.createdAt)}
-                        </span>
+                        <div className="flex items-center justify-between text-[#6B7280]">
+                          <span className="text-[11.5px] font-medium">{metric.label}</span>
+                          <Icon size={13} />
+                        </div>
+                        <div className="mt-1.5 text-[22px] font-semibold text-[#111827] tabular-nums">
+                          {metric.value}
+                        </div>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
-          )}
+
+                {/* View & Interaction Timestamps */}
+                <div className="pt-3 border-t border-black/[0.06] space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#6B7280]">
+                      <Eye size={13} />
+                      <span>View & Interaction Timestamps</span>
+                      {recentEvents.length >= 120 && (
+                        <span className="text-[11px] font-normal normal-case tracking-normal text-[#9CA3AF]">
+                          (latest 120 events)
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="inline-flex items-center gap-1 bg-[#F5F6F8] p-1 rounded-[9px] self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={() => setEventFilter('views')}
+                        className={`h-[26px] px-2.5 rounded-[6px] text-[11.5px] font-medium cursor-pointer transition-colors ${
+                          eventFilter === 'views'
+                            ? 'bg-white text-[#111827] shadow-xs'
+                            : 'text-[#5B5F68] hover:text-[#111827]'
+                        }`}
+                      >
+                        Views ({viewEvents.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEventFilter('all')}
+                        className={`h-[26px] px-2.5 rounded-[6px] text-[11.5px] font-medium cursor-pointer transition-colors ${
+                          eventFilter === 'all'
+                            ? 'bg-white text-[#111827] shadow-xs'
+                            : 'text-[#5B5F68] hover:text-[#111827]'
+                        }`}
+                      >
+                        All Activity ({recentEvents.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {eventsLoading ? (
+                    <div className="py-5 text-center text-[12.5px] text-[#6B7280]">
+                      Loading view timestamps…
+                    </div>
+                  ) : displayedEvents.length === 0 ? (
+                    <div className="py-5 px-4 rounded-[12px] bg-[#F9FAFB] border border-black/[0.04] text-center text-[12.5px] text-[#6B7280]">
+                      {eventFilter === 'views'
+                        ? 'No page views recorded yet for this demo.'
+                        : 'No visitor interactions recorded yet for this demo.'}
+                    </div>
+                  ) : (
+                    <div className="max-h-[240px] overflow-y-auto space-y-1.5 pr-0.5">
+                      {displayedEvents.map((ev) => {
+                        const meta = eventDisplayMeta(ev.eventType);
+                        const EventIcon = meta.Icon;
+                        const device = ev.metadata?.deviceType;
+                        const DeviceIcon =
+                          device === 'Mobile'
+                            ? Smartphone
+                            : device === 'Tablet'
+                            ? Tablet
+                            : Monitor;
+                        return (
+                          <div
+                            key={ev.id}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[12.5px] py-2 px-3 rounded-[10px] bg-[#F9FAFB] border border-black/[0.04]"
+                          >
+                            <div className="flex items-center flex-wrap gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[7px] text-[11px] font-semibold border ${meta.badgeCls}`}
+                              >
+                                <EventIcon size={11} />
+                                <span>{meta.label}</span>
+                              </span>
+
+                              {device && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[7px] text-[11px] font-medium bg-white text-[#4B5563] border border-black/[0.07]">
+                                  <DeviceIcon size={11} className="text-[#6B7280]" />
+                                  <span>{device}</span>
+                                </span>
+                              )}
+
+                              {ev.metadata?.reasonCode && (
+                                <span className="text-[11px] font-mono text-red-600">
+                                  {ev.metadata.reasonCode}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 text-[11.5px] text-[#6B7280] shrink-0 tabular-nums">
+                              <span className="font-medium text-[#374151]">
+                                {formatRelativeTime(ev.createdAt)}
+                              </span>
+                              <span className="text-black/15">·</span>
+                              <span>{formatDateTimeWithSeconds(ev.createdAt)}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Audit History */}
+                {selectedAudit.length > 0 && (
+                  <div className="pt-3 border-t border-black/[0.06]">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#6B7280] mb-2.5">
+                      <History size={13} />
+                      <span>Admin Activity History</span>
+                    </div>
+                    <div className="max-h-[180px] overflow-y-auto space-y-2">
+                      {selectedAudit.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[12.5px] py-1.5 px-3 rounded-[10px] bg-[#F9FAFB] border border-black/[0.04]"
+                        >
+                          <span className="text-[#111827]">{entry.summary}</span>
+                          <span className="text-[11.5px] text-[#6B7280] shrink-0">
+                            {formatDateTime(entry.createdAt)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Global Demo Readiness Hint when creating new demo */}
           {!selectedDemo && (

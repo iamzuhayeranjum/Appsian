@@ -698,16 +698,41 @@ function computeDemoAnalyticsMap(events: any[]): Map<string, any> {
   for (const ev of events) {
     let counts = map.get(ev.demoId);
     if (!counts) {
-      counts = { pageViews: 0, callsStarted: 0, callsCompleted: 0, ctaClicks: 0, callsFailed: 0 };
+      counts = {
+        pageViews: 0,
+        callsStarted: 0,
+        callsCompleted: 0,
+        ctaClicks: 0,
+        callsFailed: 0,
+        lastViewedAt: null,
+      };
       map.set(ev.demoId, counts);
     }
-    if (ev.eventType === 'page_view') counts.pageViews += 1;
-    else if (ev.eventType === 'demo_started') counts.callsStarted += 1;
+    if (ev.eventType === 'page_view') {
+      counts.pageViews += 1;
+      if (ev.createdAt) {
+        const currentTs = counts.lastViewedAt ? Date.parse(counts.lastViewedAt) : -1;
+        const evTs = Date.parse(ev.createdAt);
+        if (!counts.lastViewedAt || (!Number.isNaN(evTs) && evTs > currentTs)) {
+          counts.lastViewedAt = ev.createdAt;
+        }
+      }
+    } else if (ev.eventType === 'demo_started') counts.callsStarted += 1;
     else if (ev.eventType === 'demo_completed') counts.callsCompleted += 1;
     else if (ev.eventType === 'contact_clicked') counts.ctaClicks += 1;
     else if (ev.eventType === 'call_failed') counts.callsFailed += 1;
   }
   return map;
+}
+
+function parseVercelDemoDeviceType(
+  userAgent?: string | string[]
+): 'Mobile' | 'Tablet' | 'Desktop' | undefined {
+  const ua = Array.isArray(userAgent) ? userAgent[0] : userAgent;
+  if (typeof ua !== 'string' || !ua.trim()) return undefined;
+  if (/ipad|tablet|playbook|silk|(android(?!.*mobile))/i.test(ua)) return 'Tablet';
+  if (/mobile|iphone|ipod|android|blackberry|iemobile|opera mini/i.test(ua)) return 'Mobile';
+  return 'Desktop';
 }
 
 function sanitizeDemoForAdmin(demo: any, analyticsMap: Map<string, any>) {
@@ -716,7 +741,7 @@ function sanitizeDemoForAdmin(demo: any, analyticsMap: Map<string, any>) {
     ...rest,
     effectiveStatus: getEffectiveDemoStatus(demo),
     analytics: analyticsMap.get(demo.id) || {
-      pageViews: 0, callsStarted: 0, callsCompleted: 0, ctaClicks: 0, callsFailed: 0,
+      pageViews: 0, callsStarted: 0, callsCompleted: 0, ctaClicks: 0, callsFailed: 0, lastViewedAt: null,
     },
   };
 }
@@ -3242,13 +3267,18 @@ export default async function handler(req: any, res: any) {
         typeof body?.reasonCode === 'string'
           ? body.reasonCode.replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 60)
           : '';
+      const deviceType = parseVercelDemoDeviceType(req.headers['user-agent']);
       store.events.unshift({
         id: `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
         demoId: demo.id,
         slug: demo.slug,
         eventType,
         createdAt: new Date().toISOString(),
-        metadata: { provider: demo.provider, ...(safeReason ? { reasonCode: safeReason } : {}) },
+        metadata: {
+          provider: demo.provider,
+          ...(safeReason ? { reasonCode: safeReason } : {}),
+          ...(deviceType ? { deviceType } : {}),
+        },
       });
       await writeDemosStore(store);
       return sendJson(res, 200, { ok: true, recorded: true });
@@ -3326,10 +3356,26 @@ export default async function handler(req: any, res: any) {
         const demo = store.demos.find((d) => d.id === id);
         if (!demo) return sendJson(res, 404, { ok: false, error: 'Demo not found.' });
         const analyticsMap = computeDemoAnalyticsMap(store.events);
+        const recentEvents = store.events
+          .filter((e) => e.demoId === id)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .slice(0, 120)
+          .map((e) => ({
+            id: e.id,
+            demoId: e.demoId,
+            eventType: e.eventType,
+            createdAt: e.createdAt,
+            metadata: {
+              ...(e.metadata?.provider ? { provider: e.metadata.provider } : {}),
+              ...(e.metadata?.reasonCode ? { reasonCode: e.metadata.reasonCode } : {}),
+              ...(e.metadata?.deviceType ? { deviceType: e.metadata.deviceType } : {}),
+            },
+          }));
         return sendJson(res, 200, {
           ok: true,
           demo: sanitizeDemoForAdmin(demo, analyticsMap),
           auditLog: store.auditLog.filter((a) => a.demoId === id).slice(0, 50),
+          recentEvents,
         });
       }
 
