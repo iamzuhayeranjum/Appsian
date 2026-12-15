@@ -229,6 +229,8 @@ export function parseCalculatorFromSearch(search: string): {
 export function buildRevenueCalculatorShareUrl(options: {
   origin: string;
   utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
   includePrefill?: boolean;
   inputs?: RevenueCalculatorInputs;
   presetId?: string;
@@ -255,10 +257,13 @@ export function buildRevenueCalculatorShareUrl(options: {
     params.set('business', cleanBiz);
   }
 
-  if (options.utmSource) {
-    params.set('utm_source', options.utmSource);
-    params.set('utm_medium', 'social');
-    params.set('utm_campaign', 'missed_call_calculator');
+  const cleanSrc = (options.utmSource || '').trim();
+  if (cleanSrc) {
+    params.set('utm_source', cleanSrc);
+    params.set('utm_medium', (options.utmMedium || '').trim() || (cleanSrc === 'direct' ? 'direct' : 'social'));
+    params.set('utm_campaign', (options.utmCampaign || '').trim() || 'missed_call_calculator');
+  } else if ((options.utmCampaign || '').trim()) {
+    params.set('utm_campaign', (options.utmCampaign || '').trim());
   }
 
   const qs = params.toString();

@@ -452,6 +452,22 @@ interface ResourceEventRecord {
   createdAt: string;
 }
 
+interface LinkClickRecord {
+  id: string;
+  target: 'revenue-calculator';
+  eventType: 'link_click' | 'cta_click';
+  source: string;
+  medium: string;
+  campaign: string;
+  content: string;
+  countryCode: string;
+  countryName: string;
+  deviceType: 'Mobile' | 'Tablet' | 'Desktop';
+  referrer: string;
+  visitorId: string;
+  createdAt: string;
+}
+
 interface LeadsStoreData {
   submissions: SubmissionRecord[];
   events: ResourceEventRecord[];
@@ -459,6 +475,8 @@ interface LeadsStoreData {
   referrals: ReferralRecord[];
   rewardTransactions: RewardTransactionRecord[];
   referralAuditLog: ReferralAuditRecord[];
+  linkClicks?: LinkClickRecord[];
+  calculatorTrackingEnabled?: boolean;
 }
 
 async function readStreamToBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
@@ -607,6 +625,8 @@ async function readLeadsStore(): Promise<LeadsStoreData> {
     referrals: Array.isArray(data?.referrals) ? data.referrals : [],
     rewardTransactions: Array.isArray(data?.rewardTransactions) ? data.rewardTransactions : [],
     referralAuditLog: Array.isArray(data?.referralAuditLog) ? data.referralAuditLog : [],
+    linkClicks: Array.isArray(data?.linkClicks) ? data.linkClicks : [],
+    calculatorTrackingEnabled: data?.calculatorTrackingEnabled !== false,
   };
 }
 
@@ -1655,6 +1675,378 @@ async function notifyReferralSuccessfulReward(
   });
 }
 
+// ---------- Revenue Calculator Click Tracking Helpers ----------
+const CALC_TZ_COUNTRY_MAP: Record<string, string> = {
+  'Europe/London': 'GB',
+  'Europe/Belfast': 'GB',
+  'Europe/Guernsey': 'GG',
+  'Europe/Jersey': 'JE',
+  'Europe/Isle_of_Man': 'IM',
+  'Europe/Dublin': 'IE',
+  'America/New_York': 'US',
+  'America/Chicago': 'US',
+  'America/Denver': 'US',
+  'America/Los_Angeles': 'US',
+  'America/Phoenix': 'US',
+  'America/Anchorage': 'US',
+  'America/Detroit': 'US',
+  'Pacific/Honolulu': 'US',
+  'America/Toronto': 'CA',
+  'America/Vancouver': 'CA',
+  'America/Edmonton': 'CA',
+  'America/Winnipeg': 'CA',
+  'America/Halifax': 'CA',
+  'Australia/Sydney': 'AU',
+  'Australia/Melbourne': 'AU',
+  'Australia/Brisbane': 'AU',
+  'Australia/Perth': 'AU',
+  'Australia/Adelaide': 'AU',
+  'Pacific/Auckland': 'NZ',
+  'Europe/Paris': 'FR',
+  'Europe/Berlin': 'DE',
+  'Europe/Madrid': 'ES',
+  'Europe/Rome': 'IT',
+  'Europe/Amsterdam': 'NL',
+  'Europe/Brussels': 'BE',
+  'Europe/Zurich': 'CH',
+  'Europe/Vienna': 'AT',
+  'Europe/Stockholm': 'SE',
+  'Europe/Oslo': 'NO',
+  'Europe/Copenhagen': 'DK',
+  'Europe/Helsinki': 'FI',
+  'Europe/Warsaw': 'PL',
+  'Europe/Lisbon': 'PT',
+  'Europe/Athens': 'GR',
+  'Asia/Dubai': 'AE',
+  'Asia/Riyadh': 'SA',
+  'Asia/Qatar': 'QA',
+  'Asia/Singapore': 'SG',
+  'Asia/Dhaka': 'BD',
+  'Asia/Kolkata': 'IN',
+  'Asia/Calcutta': 'IN',
+  'Asia/Karachi': 'PK',
+  'Asia/Tokyo': 'JP',
+  'Asia/Seoul': 'KR',
+  'Asia/Manila': 'PH',
+  'Asia/Bangkok': 'TH',
+  'Asia/Kuala_Lumpur': 'MY',
+  'Asia/Hong_Kong': 'HK',
+  'Africa/Johannesburg': 'ZA',
+  'Africa/Lagos': 'NG',
+  'Africa/Cairo': 'EG',
+  'Africa/Nairobi': 'KE',
+  'America/Sao_Paulo': 'BR',
+  'America/Mexico_City': 'MX',
+  'America/Argentina/Buenos_Aires': 'AR',
+};
+
+let calcRegionDisplayNames: Intl.DisplayNames | null = null;
+function getCalcCountryName(code: string): string {
+  if (!code || code === 'UNKNOWN') return 'Unknown';
+  try {
+    if (!calcRegionDisplayNames) {
+      calcRegionDisplayNames = new Intl.DisplayNames(['en'], { type: 'region' });
+    }
+    return calcRegionDisplayNames.of(code) || code;
+  } catch {
+    return code;
+  }
+}
+
+function resolveCalcCountry(headers: Record<string, any>, timeZone?: string): { countryCode: string; countryName: string } {
+  const headerKeys = [
+    'x-vercel-ip-country',
+    'cf-ipcountry',
+    'x-appengine-country',
+    'cloudfront-viewer-country',
+    'x-geo-country',
+    'x-country-code',
+  ];
+  for (const key of headerKeys) {
+    const rawVal = headers?.[key];
+    const strVal = (Array.isArray(rawVal) ? rawVal[0] : rawVal || '').trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(strVal) && strVal !== 'XX' && strVal !== 'ZZ' && strVal !== 'T1') {
+      return { countryCode: strVal, countryName: getCalcCountryName(strVal) };
+    }
+  }
+  const cleanTz = typeof timeZone === 'string' ? timeZone.trim().slice(0, 80) : '';
+  if (cleanTz && CALC_TZ_COUNTRY_MAP[cleanTz]) {
+    const code = CALC_TZ_COUNTRY_MAP[cleanTz];
+    return { countryCode: code, countryName: getCalcCountryName(code) };
+  }
+  if (cleanTz.startsWith('Australia/')) return { countryCode: 'AU', countryName: getCalcCountryName('AU') };
+  if (cleanTz.startsWith('US/')) return { countryCode: 'US', countryName: getCalcCountryName('US') };
+  if (cleanTz.startsWith('Canada/')) return { countryCode: 'CA', countryName: getCalcCountryName('CA') };
+  return { countryCode: 'UNKNOWN', countryName: 'Unknown' };
+}
+
+function parseCalcDeviceType(userAgent?: string | string[]): 'Mobile' | 'Tablet' | 'Desktop' {
+  const ua = Array.isArray(userAgent) ? userAgent[0] : userAgent;
+  if (typeof ua !== 'string' || !ua.trim()) return 'Desktop';
+  if (/ipad|tablet|playbook|silk|(android(?!.*mobile))/i.test(ua)) return 'Tablet';
+  if (/mobile|iphone|ipod|android|blackberry|iemobile|opera mini/i.test(ua)) return 'Mobile';
+  return 'Desktop';
+}
+
+function canonicalizeCalcSourceSlug(raw: string): string {
+  const clean = raw
+    .toLowerCase()
+    .trim()
+    .replace(/^@/, '')
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  if (!clean) return '';
+  const aliases: Record<string, string> = {
+    li: 'linkedin',
+    lnkd: 'linkedin',
+    'lnkd.in': 'linkedin',
+    'linkedin.com': 'linkedin',
+    'www.linkedin.com': 'linkedin',
+    ig: 'instagram',
+    insta: 'instagram',
+    'instagram.com': 'instagram',
+    'l.instagram.com': 'instagram',
+    'www.instagram.com': 'instagram',
+    fb: 'facebook',
+    'fb.com': 'facebook',
+    'facebook.com': 'facebook',
+    'l.facebook.com': 'facebook',
+    'm.facebook.com': 'facebook',
+    tw: 'x',
+    twitter: 'x',
+    'twitter.com': 'x',
+    't.co': 'x',
+    'x.com': 'x',
+    wa: 'whatsapp',
+    'wa.me': 'whatsapp',
+    'whatsapp.com': 'whatsapp',
+    mail: 'email',
+    newsletter: 'email',
+    yt: 'youtube',
+    'youtube.com': 'youtube',
+    'youtu.be': 'youtube',
+    none: 'direct',
+    '(direct)': 'direct',
+    '(none)': 'direct',
+  };
+  return aliases[clean] || clean;
+}
+
+function resolveCalcSourceAndReferrer(params: {
+  rawSource?: string;
+  referrer?: string;
+  userAgent?: string | string[];
+  requestHost?: string;
+}): { source: string; referrerHost: string } {
+  let referrerHost = '';
+  const rawRef = cleanUtmField(params.referrer || '', 300);
+  if (rawRef) {
+    try {
+      const parsed = new URL(rawRef);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        referrerHost = parsed.hostname.replace(/^www\./, '').toLowerCase().slice(0, 120);
+      }
+    } catch {
+      // ignore invalid referrer
+    }
+  }
+
+  const explicit = canonicalizeCalcSourceSlug(cleanUtmField(params.rawSource || '', 60));
+  if (explicit) return { source: explicit, referrerHost };
+
+  const ownHost = (params.requestHost || '').split(':')[0].replace(/^www\./, '').toLowerCase();
+  if (referrerHost && referrerHost !== ownHost) {
+    if (referrerHost.includes('linkedin.com') || referrerHost === 'lnkd.in') return { source: 'linkedin', referrerHost };
+    if (referrerHost.includes('instagram.com')) return { source: 'instagram', referrerHost };
+    if (referrerHost.includes('facebook.com') || referrerHost === 'fb.com') return { source: 'facebook', referrerHost };
+    if (referrerHost === 't.co' || referrerHost.includes('twitter.com') || referrerHost === 'x.com') return { source: 'x', referrerHost };
+    if (referrerHost.includes('youtube.com') || referrerHost === 'youtu.be') return { source: 'youtube', referrerHost };
+    if (referrerHost.includes('google.')) return { source: 'google', referrerHost };
+    if (referrerHost === 'wa.me' || referrerHost.includes('whatsapp.com')) return { source: 'whatsapp', referrerHost };
+    if (referrerHost.includes('reddit.com')) return { source: 'reddit', referrerHost };
+    if (referrerHost.includes('tiktok.com')) return { source: 'tiktok', referrerHost };
+    return { source: canonicalizeCalcSourceSlug(referrerHost) || 'referral', referrerHost };
+  }
+
+  const ua = Array.isArray(params.userAgent) ? params.userAgent[0] || '' : params.userAgent || '';
+  if (/LinkedInApp/i.test(ua)) return { source: 'linkedin', referrerHost };
+  if (/Instagram/i.test(ua)) return { source: 'instagram', referrerHost };
+  if (/FBAN|FBAV|FB_IAB/i.test(ua)) return { source: 'facebook', referrerHost };
+  if (/WhatsApp/i.test(ua)) return { source: 'whatsapp', referrerHost };
+
+  return { source: 'direct', referrerHost };
+}
+
+const calcTrackRateMap = new Map<string, number[]>();
+function checkCalcTrackRateLimit(ipAddress: string): boolean {
+  const now = Date.now();
+  const windowMs = 60 * 1000;
+  const key = ipAddress || 'unknown';
+  const recent = (calcTrackRateMap.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 60) {
+    calcTrackRateMap.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  calcTrackRateMap.set(key, recent);
+  return true;
+}
+
+function buildCalculatorClicksAnalytics(
+  store: LeadsStoreData,
+  filters?: { timeframe?: string; from?: string; to?: string; source?: string; country?: string }
+) {
+  const trackingEnabled = store.calculatorTrackingEnabled !== false;
+  const allClicks = Array.isArray(store.linkClicks) ? store.linkClicks : [];
+
+  const allTimeLinkClicks = allClicks.filter((c) => c.eventType === 'link_click');
+  const allTimeCtaClicks = allClicks.filter((c) => c.eventType === 'cta_click');
+  const allTimeVisitors = new Set(allTimeLinkClicks.map((c) => c.visitorId).filter(Boolean));
+
+  const sourceSet = new Set<string>();
+  const countryLookup = new Map<string, string>();
+  for (const c of allClicks) {
+    if (c.source) sourceSet.add(c.source);
+    if (c.countryCode) countryLookup.set(c.countryCode, c.countryName || c.countryCode);
+  }
+
+  const tfRaw = String(filters?.timeframe || '30d').toLowerCase();
+  const timeframe = ['today', '7d', '30d', '90d', 'all', 'custom'].includes(tfRaw) ? tfRaw : '30d';
+  const now = new Date();
+  let startMs: number | null = null;
+  let endMs: number | null = null;
+
+  if (timeframe === 'today') {
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    startMs = start.getTime();
+    endMs = now.getTime();
+  } else if (timeframe === '7d') {
+    startMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    endMs = now.getTime();
+  } else if (timeframe === '30d') {
+    startMs = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+    endMs = now.getTime();
+  } else if (timeframe === '90d') {
+    startMs = now.getTime() - 90 * 24 * 60 * 60 * 1000;
+    endMs = now.getTime();
+  } else if (timeframe === 'custom') {
+    const fromStr = String(filters?.from || '').trim();
+    const toStr = String(filters?.to || '').trim();
+    if (fromStr) {
+      const parsedFrom = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(fromStr) ? `${fromStr}T00:00:00.000Z` : fromStr);
+      if (Number.isFinite(parsedFrom)) startMs = parsedFrom;
+    }
+    if (toStr) {
+      const parsedTo = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(toStr) ? `${toStr}T23:59:59.999Z` : toStr);
+      if (Number.isFinite(parsedTo)) endMs = parsedTo;
+    }
+  }
+
+  const sourceFilter = String(filters?.source || 'all').trim().toLowerCase();
+  const countryFilter = String(filters?.country || 'all').trim().toUpperCase();
+
+  const filtered = allClicks.filter((c) => {
+    const ts = Date.parse(c.createdAt);
+    if (startMs !== null && (Number.isNaN(ts) || ts < startMs)) return false;
+    if (endMs !== null && (Number.isNaN(ts) || ts > endMs)) return false;
+    if (sourceFilter && sourceFilter !== 'all' && c.source.toLowerCase() !== sourceFilter) return false;
+    if (countryFilter && countryFilter !== 'ALL' && c.countryCode.toUpperCase() !== countryFilter) return false;
+    return true;
+  });
+
+  const linkClickItems = filtered.filter((c) => c.eventType === 'link_click');
+  const ctaClickItems = filtered.filter((c) => c.eventType === 'cta_click');
+  const filteredVisitors = new Set(linkClickItems.map((c) => c.visitorId).filter(Boolean));
+
+  const sourceMap = new Map<string, { source: string; clicks: number; visitors: Set<string>; ctaClicks: number }>();
+  const countryMap = new Map<string, { countryCode: string; countryName: string; clicks: number; visitors: Set<string> }>();
+
+  for (const item of filtered) {
+    let sEntry = sourceMap.get(item.source);
+    if (!sEntry) {
+      sEntry = { source: item.source, clicks: 0, visitors: new Set<string>(), ctaClicks: 0 };
+      sourceMap.set(item.source, sEntry);
+    }
+    if (item.eventType === 'link_click') {
+      sEntry.clicks += 1;
+      if (item.visitorId) sEntry.visitors.add(item.visitorId);
+      let cEntry = countryMap.get(item.countryCode);
+      if (!cEntry) {
+        cEntry = { countryCode: item.countryCode, countryName: item.countryName || item.countryCode, clicks: 0, visitors: new Set<string>() };
+        countryMap.set(item.countryCode, cEntry);
+      }
+      cEntry.clicks += 1;
+      if (item.visitorId) cEntry.visitors.add(item.visitorId);
+    } else {
+      sEntry.ctaClicks += 1;
+    }
+  }
+
+  const bySource = Array.from(sourceMap.values())
+    .map((e) => ({ source: e.source, clicks: e.clicks, uniqueVisitors: e.visitors.size, ctaClicks: e.ctaClicks }))
+    .sort((a, b) => b.clicks - a.clicks || b.ctaClicks - a.ctaClicks);
+
+  const byCountry = Array.from(countryMap.values())
+    .map((e) => ({ countryCode: e.countryCode, countryName: e.countryName, clicks: e.clicks, uniqueVisitors: e.visitors.size }))
+    .sort((a, b) => b.clicks - a.clicks);
+
+  const useHourlyBuckets = timeframe === 'today';
+  const timelineMap = new Map<string, { bucket: string; label: string; clicks: number; visitors: Set<string> }>();
+
+  if (timeframe === 'today') {
+    for (let h = 0; h < 24; h += 1) {
+      const hh = String(h).padStart(2, '0');
+      const bucket = `${now.toISOString().slice(0, 10)}T${hh}`;
+      timelineMap.set(bucket, { bucket, label: `${hh}:00`, clicks: 0, visitors: new Set<string>() });
+    }
+  } else if (timeframe === '7d' || timeframe === '30d') {
+    const days = timeframe === '7d' ? 7 : 30;
+    for (let i = days - 1; i >= 0; i -= 1) {
+      const dt = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+      const bucket = dt.toISOString().slice(0, 10);
+      const label = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+      timelineMap.set(bucket, { bucket, label, clicks: 0, visitors: new Set<string>() });
+    }
+  }
+
+  for (const item of linkClickItems) {
+    const dt = new Date(item.createdAt);
+    if (Number.isNaN(dt.getTime())) continue;
+    const bucket = useHourlyBuckets ? item.createdAt.slice(0, 13) : item.createdAt.slice(0, 10);
+    let tEntry = timelineMap.get(bucket);
+    if (!tEntry) {
+      const label = useHourlyBuckets
+        ? `${bucket.slice(11, 13)}:00`
+        : dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+      tEntry = { bucket, label, clicks: 0, visitors: new Set<string>() };
+      timelineMap.set(bucket, tEntry);
+    }
+    tEntry.clicks += 1;
+    if (item.visitorId) tEntry.visitors.add(item.visitorId);
+  }
+
+  const byTimeline = Array.from(timelineMap.values())
+    .sort((a, b) => a.bucket.localeCompare(b.bucket))
+    .map((e) => ({ bucket: e.bucket, label: e.label, clicks: e.clicks, uniqueVisitors: e.visitors.size }));
+
+  const recentClicks = [...filtered].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 150);
+
+  return {
+    trackingEnabled,
+    totals: { linkClicks: linkClickItems.length, uniqueVisitors: filteredVisitors.size, ctaClicks: ctaClickItems.length },
+    allTimeTotals: { linkClicks: allTimeLinkClicks.length, uniqueVisitors: allTimeVisitors.size, ctaClicks: allTimeCtaClicks.length },
+    bySource,
+    byCountry,
+    byTimeline,
+    availableSources: Array.from(sourceSet).sort(),
+    availableCountries: Array.from(countryLookup.entries())
+      .map(([countryCode, countryName]) => ({ countryCode, countryName }))
+      .sort((a, b) => a.countryName.localeCompare(b.countryName)),
+    recentClicks,
+  };
+}
+
 // ---------- HTML Template & OG Meta Injection ----------
 let cachedIndexHtml: string | null = null;
 
@@ -1911,6 +2303,75 @@ export default async function handler(req: any, res: any) {
       if (store.events.length > 50000) store.events = store.events.slice(-50000);
       await writeLeadsStore(store);
       return sendJson(res, 200, { ok: true, recorded: true });
+    }
+
+    // 2b-calc. Public Calculator Click Tracking: POST /api/public/calculator-click
+    if (pathname === '/api/public/calculator-click' && method === 'POST') {
+      if (isBotUserAgent(req.headers?.['user-agent'])) {
+        return sendJson(res, 200, { ok: true, ignored: 'bot' });
+      }
+      const clientIp = getClientIp(req);
+      if (!checkCalcTrackRateLimit(clientIp)) {
+        return sendJson(res, 429, { ok: false, error: 'Too many tracking requests.' });
+      }
+      const body = await readJsonBody(req, 8192);
+      const eventType = String(body?.eventType || 'link_click').trim();
+      if (eventType !== 'link_click' && eventType !== 'cta_click') {
+        return sendJson(res, 400, { ok: false, error: 'Unsupported event type' });
+      }
+      const visitorId = cleanUtmField(body?.visitorId, 80);
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid visitor identifier' });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 200, { ok: true, recorded: false, trackingEnabled: true });
+      }
+      const store = await readLeadsStore();
+      if (store.calculatorTrackingEnabled === false) {
+        return sendJson(res, 200, { ok: true, recorded: false, trackingEnabled: false });
+      }
+      const list = Array.isArray(store.linkClicks) ? store.linkClicks : [];
+      const rawSource = cleanUtmField(body?.utmSource || body?.source || body?.src || '', 60);
+      const { source, referrerHost } = resolveCalcSourceAndReferrer({
+        rawSource,
+        referrer: cleanUtmField(body?.referrer || req.headers?.['referer'] || '', 300),
+        userAgent: req.headers?.['user-agent'],
+        requestHost: req.headers?.host || '',
+      });
+      const dedupeCutoffMs = Date.now() - 10 * 1000;
+      const isRapidDup = list.some(
+        (item) =>
+          item.visitorId === visitorId &&
+          item.eventType === eventType &&
+          item.source === source &&
+          Date.parse(item.createdAt) >= dedupeCutoffMs
+      );
+      if (isRapidDup) {
+        return sendJson(res, 200, { ok: true, recorded: false, trackingEnabled: true });
+      }
+      const { countryCode, countryName } = resolveCalcCountry(
+        req.headers || {},
+        cleanUtmField(body?.timeZone, 80)
+      );
+      const deviceType = parseCalcDeviceType(req.headers?.['user-agent']);
+      list.unshift({
+        id: `clk_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+        target: 'revenue-calculator',
+        eventType: eventType as 'link_click' | 'cta_click',
+        source,
+        medium: cleanUtmField(body?.utmMedium || (source === 'direct' ? 'direct' : 'social'), 80),
+        campaign: cleanUtmField(body?.utmCampaign || '', 120),
+        content: cleanUtmField(body?.utmContent || '', 120),
+        countryCode,
+        countryName,
+        deviceType,
+        referrer: referrerHost,
+        visitorId,
+        createdAt: new Date().toISOString(),
+      });
+      store.linkClicks = list.slice(0, 50000);
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, recorded: true, trackingEnabled: true });
     }
 
     // 2c. Public Referral Validation (Zero PII): GET /api/public/referral/validate
@@ -2548,6 +3009,57 @@ export default async function handler(req: any, res: any) {
         byResource,
         bySource,
       });
+    }
+
+    // 10b. Admin Calculator Link Click Analytics: GET /api/admin/calculator-clicks
+    if (pathname === '/api/admin/calculator-clicks' && method === 'GET') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      const store = await readLeadsStore();
+      const summary = buildCalculatorClicksAnalytics(store, {
+        timeframe: urlObj.searchParams.get('timeframe') || '30d',
+        from: urlObj.searchParams.get('from') || undefined,
+        to: urlObj.searchParams.get('to') || undefined,
+        source: urlObj.searchParams.get('source') || 'all',
+        country: urlObj.searchParams.get('country') || 'all',
+      });
+      return sendJson(res, 200, { ok: true, ...summary });
+    }
+
+    // 10c. Admin Calculator Tracking Settings: PATCH /api/admin/calculator-clicks/settings
+    if (pathname === '/api/admin/calculator-clicks/settings' && method === 'PATCH') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 503, { ok: false, error: getVercelBlobMissingMessage() });
+      }
+      const body = await readJsonBody(req, 4096);
+      if (typeof body?.trackingEnabled !== 'boolean') {
+        return sendJson(res, 400, { ok: false, error: 'trackingEnabled boolean is required.' });
+      }
+      const store = await readLeadsStore();
+      store.calculatorTrackingEnabled = body.trackingEnabled;
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true, trackingEnabled: store.calculatorTrackingEnabled });
+    }
+
+    // 10d. Admin Clear Calculator Click Logs: DELETE /api/admin/calculator-clicks
+    if (pathname === '/api/admin/calculator-clicks' && method === 'DELETE') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) {
+        return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 503, { ok: false, error: getVercelBlobMissingMessage() });
+      }
+      const store = await readLeadsStore();
+      store.linkClicks = [];
+      await writeLeadsStore(store);
+      return sendJson(res, 200, { ok: true });
     }
 
     // 11. Admin CSV Export: GET /api/admin/export-csv

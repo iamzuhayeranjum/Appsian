@@ -12,21 +12,26 @@ import {
   activatePilotParticipant,
   approvePilotSubmission,
   buildSubmissionsCsv,
+  checkCalculatorTrackRateLimit,
   checkResourceSubmitRateLimit,
   cleanUtmField,
+  clearCalculatorClicks,
   confirmSuccessfulReferralAndCredit,
   deleteSubmissionById,
   getAdminReferralsDashboard,
   getAnalyticsSummary,
+  getCalculatorClicksAnalytics,
   getClientReferralPortalByToken,
   isBotUserAgent,
   listSubmissions,
   markSubmissionsSeen,
   recordAnonymousEvent,
   recordAnonymousView,
+  recordCalculatorClick,
   resolveReferralDispute,
   revokeReferralReward,
   sendResourceLeadNotifications,
+  setCalculatorTrackingEnabled,
   toggleParticipantReferralCode,
   updateReferralLifecycleStatus,
   upsertBookingSubmission,
@@ -937,6 +942,53 @@ export function mountResourceBackendRoutes(
     return res.status(200).json({ ok: true, ...result });
   });
 
+  // Public tracking for /revenue-calculator link clicks & CTA clicks (country, timeframe, source)
+  app.post(
+    '/api/public/calculator-click',
+    express.json({ limit: '8kb' }),
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (isBotUserAgent(req.headers['user-agent'])) {
+        return res.status(200).json({ ok: true, ignored: 'bot' });
+      }
+      const clientIp = getClientIp(req);
+      if (!checkCalculatorTrackRateLimit(clientIp)) {
+        return res.status(429).json({ ok: false, error: 'Too many tracking requests.' });
+      }
+
+      const body = req.body || {};
+      const eventType = String(body.eventType || 'link_click').trim();
+      if (eventType !== 'link_click' && eventType !== 'cta_click') {
+        return res.status(400).json({ ok: false, error: 'Unsupported event type' });
+      }
+
+      const visitorId = cleanUtmField(body.visitorId, 80);
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
+        return res.status(400).json({ ok: false, error: 'Invalid visitor identifier' });
+      }
+
+      const rawSource = cleanUtmField(
+        body.utmSource || body.source || body.src || '',
+        60
+      );
+      const timeZone = cleanUtmField(body.timeZone, 80);
+      const result = await recordCalculatorClick({
+        eventType,
+        rawSource,
+        medium: cleanUtmField(body.utmMedium, 80),
+        campaign: cleanUtmField(body.utmCampaign, 120),
+        content: cleanUtmField(body.utmContent, 120),
+        referrer: cleanUtmField(body.referrer || req.headers['referer'] || '', 300),
+        visitorId,
+        headers: req.headers,
+        timeZone,
+        requestHost: req.get('host') || '',
+      });
+
+      return res.status(200).json({ ok: true, ...result });
+    }
+  );
+
   // Public referral code validation (strictly zero PII returned)
   app.get('/api/public/referral/validate', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1480,6 +1532,51 @@ export function mountResourceBackendRoutes(
     async (_req: AdminAuthRequest, res: Response) => {
       const summary = await getAnalyticsSummary();
       return res.status(200).json({ ok: true, ...summary });
+    }
+  );
+
+  app.get(
+    '/api/admin/calculator-clicks',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : '30d';
+      const from = typeof req.query.from === 'string' ? req.query.from : undefined;
+      const to = typeof req.query.to === 'string' ? req.query.to : undefined;
+      const source = typeof req.query.source === 'string' ? req.query.source : 'all';
+      const country = typeof req.query.country === 'string' ? req.query.country : 'all';
+      const summary = await getCalculatorClicksAnalytics({
+        timeframe,
+        from,
+        to,
+        source,
+        country,
+      });
+      return res.status(200).json({ ok: true, ...summary });
+    }
+  );
+
+  app.patch(
+    '/api/admin/calculator-clicks/settings',
+    requireAdminAuth,
+    express.json({ limit: '4kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (typeof req.body?.trackingEnabled !== 'boolean') {
+        return res.status(400).json({ ok: false, error: 'trackingEnabled boolean is required.' });
+      }
+      const trackingEnabled = await setCalculatorTrackingEnabled(req.body.trackingEnabled);
+      return res.status(200).json({ ok: true, trackingEnabled });
+    }
+  );
+
+  app.delete(
+    '/api/admin/calculator-clicks',
+    requireAdminAuth,
+    async (_req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      await clearCalculatorClicks();
+      return res.status(200).json({ ok: true });
     }
   );
 

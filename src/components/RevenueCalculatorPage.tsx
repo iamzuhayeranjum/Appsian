@@ -12,6 +12,7 @@ import {
 } from '../lib/revenueCalculator';
 import { initGlitterTiles } from '../lib/glitterTiles';
 import { navigate } from '../lib/navigate';
+import { trackCalculatorEvent } from '../lib/calculatorTracking';
 
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
@@ -51,6 +52,15 @@ export const RevenueCalculatorPage: React.FC = () => {
       }
     };
   }, [businessLabel]);
+
+  useEffect(() => {
+    void trackCalculatorEvent({ eventType: 'link_click' });
+  }, []);
+
+  const handleBookDemoCta = (ctaLocation: string) => {
+    void trackCalculatorEvent({ eventType: 'cta_click', ctaLocation });
+    navigate('/booking?source=revenue_calculator');
+  };
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -142,7 +152,7 @@ export const RevenueCalculatorPage: React.FC = () => {
           <div className="header-desktop-cta">
             <button
               type="button"
-              onClick={() => navigate('/booking?source=revenue_calculator')}
+              onClick={() => handleBookDemoCta('navbar_desktop')}
               className="btn-premium btn-premium--dark h-[38px] px-[16px] rounded-[10px] text-[13.5px] font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#2563eb] focus-visible:outline-offset-[3px]"
             >
               <span>Book Free Demo</span>
@@ -153,7 +163,7 @@ export const RevenueCalculatorPage: React.FC = () => {
           <div className="header-mobile-controls">
             <button
               type="button"
-              onClick={() => navigate('/booking?source=revenue_calculator')}
+              onClick={() => handleBookDemoCta('navbar_mobile')}
               className="btn-premium btn-premium--dark h-[34px] px-3 rounded-[9px] text-[12.5px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
             >
               <span>Book Demo</span>
@@ -218,7 +228,7 @@ export const RevenueCalculatorPage: React.FC = () => {
                 setPresetId(nextPreset);
               }}
               onPresetChange={setPresetId}
-              onPrimaryCtaClick={() => navigate('/booking?source=revenue_calculator')}
+              onPrimaryCtaClick={() => handleBookDemoCta('calculator_panel')}
               onCopySuccess={() =>
                 showToast('Copied pre-filled calculator link to clipboard.')
               }
@@ -290,7 +300,10 @@ export const RevenueCalculatorPage: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={() => navigate('/founding-pilot')}
+              onClick={() => {
+                void trackCalculatorEvent({ eventType: 'cta_click', ctaLocation: 'founding_pilot_link' });
+                navigate('/founding-pilot');
+              }}
               className="text-[13px] font-semibold text-[#1d4ed8] hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
             >
               Explore the 30-Day Founding Pilot →
