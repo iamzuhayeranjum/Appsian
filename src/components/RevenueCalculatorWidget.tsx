@@ -677,12 +677,12 @@ export const RevenueCalculatorWidget: React.FC<RevenueCalculatorWidgetProps> = (
               </div>
 
               {(showPrimaryCta || showShareScenarioButton) && (
-                <div className="flex flex-col sm:flex-row gap-2.5">
+                <div className="flex flex-col gap-2.5">
                   {showPrimaryCta && onPrimaryCtaClick && (
                     <button
                       type="button"
                       onClick={onPrimaryCtaClick}
-                      className="btn-premium btn-premium--mint btn-glitter group flex-1 h-[46px] px-5 rounded-[12px] text-[14px] font-medium flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                      className="btn-premium btn-premium--mint btn-glitter group w-full min-h-[46px] px-5 py-2.5 rounded-[12px] text-[14px] font-medium flex items-center justify-center gap-2 text-center leading-snug cursor-pointer"
                     >
                       <span>See How Appsian Answers Missed Calls</span>
                       <ArrowRight className="btn-arrow w-4 h-4 shrink-0" strokeWidth={2} />
@@ -693,7 +693,7 @@ export const RevenueCalculatorWidget: React.FC<RevenueCalculatorWidgetProps> = (
                     <button
                       type="button"
                       onClick={() => void handleCopyScenarioLink()}
-                      className="h-[46px] px-4 rounded-[12px] bg-white border border-black/[0.08] text-[13px] font-medium text-[#0b1530] hover:bg-gray-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      className="w-full h-[42px] px-4 rounded-[12px] bg-white border border-black/[0.08] text-[13px] font-medium text-[#0b1530] hover:bg-gray-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                     >
                       {copiedScenario ? (
                         <Check size={14} className="text-[#0f7a5a]" />
