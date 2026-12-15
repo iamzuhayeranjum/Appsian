@@ -17,6 +17,10 @@
       "destination": "/api/handler?__route=/demo/:slug"
     },
     {
+      "source": "/revenue-calculator",
+      "destination": "/api/handler?__route=/revenue-calculator"
+    },
+    {
       "source": "/((?!api/|audio/|assets/|logos/|.*\\..*).*)",
       "destination": "/index.html"
     }

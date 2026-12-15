@@ -3842,6 +3842,29 @@ export default async function handler(req: any, res: any) {
       );
     }
 
+    // 15. Shareable Revenue Calculator SSR Meta: GET /revenue-calculator
+    if (pathname === '/revenue-calculator' && (method === 'GET' || method === 'HEAD')) {
+      const html = await resolveHtmlTemplate(req);
+      if (!html) return sendText(res, 404, 'Template not found.');
+      const origin = getRequestOrigin(req);
+      return sendText(
+        res,
+        200,
+        injectMetaTagsIntoHtml(html, {
+          title: 'Missed-Call Revenue Calculator for UK Trades | Appsian',
+          description:
+            'Free 5-input calculator for UK trade businesses. Estimate unrecovered enquiries, missed jobs, and weekly, monthly, and yearly revenue exposure — no signup required.',
+          ogTitle: 'How Much Revenue Could Missed Calls Be Costing Your Business?',
+          ogDescription:
+            'Free calculator for UK trade businesses: enter 5 numbers to estimate missed enquiries, missed jobs, and weekly, monthly, and yearly revenue exposure. No signup required.',
+          ogImage: '',
+          ogUrl: `${origin}/revenue-calculator`,
+          noindex: false,
+        }),
+        'text/html; charset=utf-8'
+      );
+    }
+
     return sendJson(res, 404, { ok: false, error: 'Endpoint not found.' });
   } catch (err: any) {
     console.error('[vercel-handler] Unhandled error:', err);

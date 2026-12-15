@@ -2044,6 +2044,32 @@ export function mountResourceBackendRoutes(
     }
   });
 
+  // SSR Meta Injection for Shareable Revenue Calculator (/revenue-calculator)
+  app.get('/revenue-calculator', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const html = await options.resolveHtmlTemplate(req);
+      if (!html) return next();
+
+      const origin = getRequestOrigin(req);
+      const injected = injectMetaTagsIntoHtml(html, {
+        title: 'Missed-Call Revenue Calculator for UK Trades | Appsian',
+        description:
+          'Free 5-input calculator for UK trade businesses. Estimate unrecovered enquiries, missed jobs, and weekly, monthly, and yearly revenue exposure — no signup required.',
+        ogTitle: 'How Much Revenue Could Missed Calls Be Costing Your Business?',
+        ogDescription:
+          'Free calculator for UK trade businesses: enter 5 numbers to estimate missed enquiries, missed jobs, and weekly, monthly, and yearly revenue exposure. No signup required.',
+        ogImage: '',
+        ogUrl: `${origin}/revenue-calculator`,
+        noindex: false,
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.status(200).send(injected);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   // Signed Private File Download Delivery
   app.get('/api/download', async (req: Request, res: Response) => {
     const fileId = String(req.query.fileId || '').trim();

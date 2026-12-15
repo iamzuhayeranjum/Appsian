@@ -35,6 +35,7 @@ import { AdminPage } from './components/AdminPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { ResourcePublicPage } from './components/ResourcePublicPage';
 import { PublicVoiceDemoPage } from './components/PublicVoiceDemoPage';
+import { RevenueCalculatorPage } from './components/RevenueCalculatorPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 export default function App() {
@@ -61,6 +62,7 @@ export default function App() {
       pathname === '/admin' ||
       pathname === '/login' ||
       pathname === '/privacy' ||
+      pathname === '/revenue-calculator' ||
       pathname === '/resources' ||
       pathname.startsWith('/resources/') ||
       pathname.startsWith('/demo/')
@@ -182,6 +184,16 @@ export default function App() {
     return (
       <ErrorBoundary>
         <PublicVoiceDemoPage slug={slug} />
+        <Analytics />
+      </ErrorBoundary>
+    );
+  }
+
+  // Shareable UK Trades Missed-Call Revenue Calculator (/revenue-calculator)
+  if (pathname === '/revenue-calculator') {
+    return (
+      <ErrorBoundary>
+        <RevenueCalculatorPage />
         <Analytics />
       </ErrorBoundary>
     );

@@ -26,6 +26,7 @@ import {
   Gift,
   UserCheck,
   Mic,
+  Calculator,
 } from 'lucide-react';
 import {
   auth,
@@ -70,6 +71,7 @@ import {
 import { AppsianIcon } from './AppsianLogo';
 import { AdminReferralsTab } from './AdminReferralsTab';
 import { AdminDemosTab } from './AdminDemosTab';
+import { AdminRevenueCalculatorTab } from './AdminRevenueCalculatorTab';
 import {
   listAdminDemos,
   type SanitizedAdminDemo,
@@ -77,7 +79,13 @@ import {
 } from '../lib/voiceDemos';
 import { navigate } from '../lib/navigate';
 
-type AdminTab = 'resources' | 'demos' | 'submissions' | 'referrals' | 'analytics';
+type AdminTab =
+  | 'resources'
+  | 'demos'
+  | 'calculator'
+  | 'submissions'
+  | 'referrals'
+  | 'analytics';
 type StatusFilter = 'all' | 'published' | 'draft';
 
 function formatShortDate(iso?: string): string {
@@ -922,7 +930,7 @@ export const AdminPage: React.FC = () => {
                 setActiveTab('demos');
                 setIsEditorOpen(false);
               }}
-              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                 activeTab === 'demos'
                   ? 'bg-white text-[#111827] shadow-xs'
                   : 'text-[#5B5F68] hover:text-[#111827]'
@@ -939,10 +947,25 @@ export const AdminPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                setActiveTab('calculator');
+                setIsEditorOpen(false);
+              }}
+              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                activeTab === 'calculator'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-[#5B5F68] hover:text-[#111827]'
+              }`}
+            >
+              <Calculator size={14} />
+              <span>Calculator</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setActiveTab('submissions');
                 setIsEditorOpen(false);
               }}
-              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                 activeTab === 'submissions'
                   ? 'bg-white text-[#111827] shadow-xs'
                   : 'text-[#5B5F68] hover:text-[#111827]'
@@ -962,7 +985,7 @@ export const AdminPage: React.FC = () => {
                 setActiveTab('referrals');
                 setIsEditorOpen(false);
               }}
-              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                 activeTab === 'referrals'
                   ? 'bg-white text-[#111827] shadow-xs'
                   : 'text-[#5B5F68] hover:text-[#111827]'
@@ -982,7 +1005,7 @@ export const AdminPage: React.FC = () => {
                 setActiveTab('analytics');
                 setIsEditorOpen(false);
               }}
-              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`h-[34px] px-3.5 rounded-[9px] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                 activeTab === 'analytics'
                   ? 'bg-white text-[#111827] shadow-xs'
                   : 'text-[#5B5F68] hover:text-[#111827]'
@@ -1030,6 +1053,7 @@ export const AdminPage: React.FC = () => {
             [
               { id: 'resources', label: 'Resources' },
               { id: 'demos', label: demos.length > 0 ? `Demos (${demos.length})` : 'Demos' },
+              { id: 'calculator', label: 'Calculator' },
               { id: 'submissions', label: unseenCount > 0 ? `Leads (${unseenCount})` : 'Leads' },
               {
                 id: 'referrals',
@@ -1357,6 +1381,9 @@ export const AdminPage: React.FC = () => {
             onRefresh={refreshDemos}
             onToast={showToast}
           />
+        ) : activeTab === 'calculator' ? (
+          /* ================= UK TRADES REVENUE CALCULATOR TAB ================= */
+          <AdminRevenueCalculatorTab onToast={showToast} />
         ) : activeTab === 'referrals' ? (
           /* ================= FOUNDING PILOT REFERRALS TAB ================= */
           <AdminReferralsTab
