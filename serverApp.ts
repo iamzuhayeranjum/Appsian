@@ -47,13 +47,19 @@ import {
   deleteVoiceDemo,
   getAdminPreviewVoiceDemoBySlug,
   getAdminVoiceDemoById,
+  getDemoNotificationSettings,
   getPublicVoiceDemoBySlug,
   listAdminVoiceDemos,
   parseDemoDeviceType,
   publishVoiceDemo,
   recordPublicVoiceDemoEvent,
+  resolveDemoLocationFromHeadersAndTz,
   revokeVoiceDemo,
+  sendDemoTelegramAlert,
+  sendTestDemoTelegramAlert,
   unpublishVoiceDemo,
+  updateDemoNotificationOverride,
+  updateDemoNotificationSettings,
   updateVoiceDemo,
   type VoiceDemoEventType,
   type VoiceDemoProviderId,
@@ -1869,16 +1875,46 @@ export function mountResourceBackendRoutes(
       }
       const reasonCode =
         typeof req.body?.reasonCode === 'string' ? req.body.reasonCode : undefined;
+      const timeZone =
+        typeof req.body?.timeZone === 'string' ? req.body.timeZone.slice(0, 80) : undefined;
       const deviceType = parseDemoDeviceType(req.headers['user-agent']);
+      const location = resolveDemoLocationFromHeadersAndTz(req.headers, timeZone);
       const result = await recordPublicVoiceDemoEvent({
         slug,
         eventType,
         reasonCode,
         deviceType,
+        location,
       });
       if (!result.recorded) {
         return res.status(404).json({ ok: false, error: 'Demo unavailable.' });
       }
+
+      const settings = result.notificationSettings;
+      const demoMeta = result.demo;
+      const shouldNotify =
+        Boolean(settings?.telegramEnabled) &&
+        Boolean(demoMeta && !demoMeta.telegramAlertsMuted) &&
+        ((eventType === 'page_view' && Boolean(settings?.notifyOnView)) ||
+          (eventType === 'demo_started' && Boolean(settings?.notifyOnPlay)));
+
+      if (shouldNotify && demoMeta && (eventType === 'page_view' || eventType === 'demo_started')) {
+        try {
+          await sendDemoTelegramAlert({
+            eventType,
+            businessName: demoMeta.businessName,
+            slug: demoMeta.slug,
+            provider: demoMeta.provider,
+            location,
+            deviceType,
+            clientIp: ip,
+            origin: getRequestOrigin(req),
+          });
+        } catch {
+          // Never fail analytics tracking because of Telegram delivery issues
+        }
+      }
+
       return res.status(200).json({ ok: true, recorded: true });
     }
   );
@@ -1928,6 +1964,68 @@ export function mountResourceBackendRoutes(
           error: err?.message || 'Failed to initialize Retell preview web call.',
         });
       }
+    }
+  );
+
+  // Admin Demo Notification Settings (must be registered BEFORE /api/admin/demos/:id)
+  app.get(
+    '/api/admin/demos/settings',
+    requireAdminAuth,
+    async (_req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const data = await getDemoNotificationSettings();
+        return res.status(200).json({ ok: true, ...data });
+      } catch (err: any) {
+        return res
+          .status(500)
+          .json({ ok: false, error: err?.message || 'Failed to load demo notification settings.' });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/admin/demos/settings',
+    requireAdminAuth,
+    express.json({ limit: '4kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const b = req.body || {};
+        const patch: {
+          telegramEnabled?: boolean;
+          notifyOnView?: boolean;
+          notifyOnPlay?: boolean;
+        } = {};
+        if (typeof b.telegramEnabled === 'boolean') patch.telegramEnabled = b.telegramEnabled;
+        if (typeof b.notifyOnView === 'boolean') patch.notifyOnView = b.notifyOnView;
+        if (typeof b.notifyOnPlay === 'boolean') patch.notifyOnPlay = b.notifyOnPlay;
+        const data = await updateDemoNotificationSettings({
+          patch,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, ...data });
+      } catch (err: any) {
+        return res
+          .status(400)
+          .json({ ok: false, error: err?.message || 'Failed to update notification settings.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/demos/settings/test-telegram',
+    requireAdminAuth,
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const result = await sendTestDemoTelegramAlert({
+        actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        origin: getRequestOrigin(req),
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ ok: false, error: result.error });
+      }
+      return res.status(200).json({ ok: true });
     }
   );
 
@@ -2007,6 +2105,31 @@ export function mountResourceBackendRoutes(
         return res.status(200).json({ ok: true, ...result });
       } catch (err: any) {
         return res.status(400).json({ ok: false, error: err?.message || 'Failed to update demo.' });
+      }
+    }
+  );
+
+  // Admin Demo Per-Demo Notification Override (does NOT unpublish live demos)
+  app.patch(
+    '/api/admin/demos/:id/notifications',
+    requireAdminAuth,
+    express.json({ limit: '4kb' }),
+    async (req: AdminAuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const id = String(req.params.id || '').trim();
+        const muted = req.body?.muted === true;
+        const demo = await updateDemoNotificationOverride({
+          id,
+          muted,
+          actorEmail: req.adminUser?.email || ADMIN_EMAIL,
+        });
+        return res.status(200).json({ ok: true, demo });
+      } catch (err: any) {
+        const status = String(err?.message || '').toLowerCase().includes('not found') ? 404 : 400;
+        return res
+          .status(status)
+          .json({ ok: false, error: err?.message || 'Failed to update demo alert preference.' });
       }
     }
   );

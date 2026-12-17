@@ -42,6 +42,12 @@ export interface PublicVoiceDemoPayload {
 
 export type DemoDeviceType = 'Mobile' | 'Tablet' | 'Desktop';
 
+export interface DemoAnalyticsLocationCount {
+  location: string;
+  countryCode: string;
+  count: number;
+}
+
 export interface DemoAnalyticsCounts {
   pageViews: number;
   callsStarted: number;
@@ -49,6 +55,17 @@ export interface DemoAnalyticsCounts {
   ctaClicks: number;
   callsFailed: number;
   lastViewedAt?: string | null;
+  lastLocation?: string | null;
+  lastCountryCode?: string | null;
+  topLocations?: DemoAnalyticsLocationCount[];
+}
+
+export interface DemoNotificationSettings {
+  telegramEnabled: boolean;
+  notifyOnView: boolean;
+  notifyOnPlay: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface VoiceDemoEventRecord {
@@ -60,6 +77,11 @@ export interface VoiceDemoEventRecord {
     reasonCode?: string;
     provider?: string;
     deviceType?: DemoDeviceType;
+    countryCode?: string;
+    countryName?: string;
+    city?: string;
+    region?: string;
+    location?: string;
   };
 }
 
@@ -87,6 +109,7 @@ export interface SanitizedAdminDemo {
   ctaUrl: string;
   status: VoiceDemoStatus;
   effectiveStatus: VoiceDemoStatus;
+  telegramAlertsMuted?: boolean;
   publishedAt: string | null;
   expiresAt: string | null;
   createdAt: string;

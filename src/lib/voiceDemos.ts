@@ -1,6 +1,7 @@
 import { auth } from './firebase';
 import type {
   DemoDeviceType,
+  DemoNotificationSettings,
   PublicVoiceDemoPayload,
   SanitizedAdminDemo,
   VoiceDemoAuditRecord,
@@ -11,7 +12,9 @@ import type {
 
 export type {
   DemoAnalyticsCounts,
+  DemoAnalyticsLocationCount,
   DemoDeviceType,
+  DemoNotificationSettings,
   PublicVoiceDemoPayload,
   SanitizedAdminDemo,
   VoiceDemoAuditRecord,
@@ -127,9 +130,28 @@ async function parseJsonSafe(res: Response): Promise<any> {
   }
 }
 
+export const DEFAULT_DEMO_NOTIFICATION_SETTINGS: DemoNotificationSettings = {
+  telegramEnabled: false,
+  notifyOnView: true,
+  notifyOnPlay: true,
+};
+
+function normalizeClientNotificationSettings(raw: any): DemoNotificationSettings {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_DEMO_NOTIFICATION_SETTINGS };
+  return {
+    telegramEnabled: raw.telegramEnabled === true,
+    notifyOnView: raw.notifyOnView !== false,
+    notifyOnPlay: raw.notifyOnPlay !== false,
+    ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
+    ...(typeof raw.updatedBy === 'string' ? { updatedBy: raw.updatedBy } : {}),
+  };
+}
+
 export async function listAdminDemos(): Promise<{
   demos: SanitizedAdminDemo[];
   auditLog: VoiceDemoAuditRecord[];
+  notificationSettings: DemoNotificationSettings;
+  telegramConfigured: boolean;
 }> {
   const headers = await getAdminAuthHeaders();
   const res = await fetch('/api/admin/demos', {
@@ -144,6 +166,8 @@ export async function listAdminDemos(): Promise<{
   return {
     demos: Array.isArray(data.demos) ? data.demos : [],
     auditLog: Array.isArray(data.auditLog) ? data.auditLog : [],
+    notificationSettings: normalizeClientNotificationSettings(data.notificationSettings),
+    telegramConfigured: Boolean(data.telegramConfigured),
   };
 }
 
@@ -151,6 +175,8 @@ export async function getAdminDemoDetail(id: string): Promise<{
   demo: SanitizedAdminDemo;
   auditLog: VoiceDemoAuditRecord[];
   recentEvents: VoiceDemoEventRecord[];
+  notificationSettings: DemoNotificationSettings;
+  telegramConfigured: boolean;
 }> {
   const headers = await getAdminAuthHeaders();
   const res = await fetch(`/api/admin/demos/${encodeURIComponent(id)}`, {
@@ -166,7 +192,86 @@ export async function getAdminDemoDetail(id: string): Promise<{
     demo: data.demo,
     auditLog: Array.isArray(data.auditLog) ? data.auditLog : [],
     recentEvents: Array.isArray(data.recentEvents) ? data.recentEvents : [],
+    notificationSettings: normalizeClientNotificationSettings(data.notificationSettings),
+    telegramConfigured: Boolean(data.telegramConfigured),
   };
+}
+
+export async function getAdminDemoNotificationSettings(): Promise<{
+  settings: DemoNotificationSettings;
+  telegramConfigured: boolean;
+}> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch('/api/admin/demos/settings', {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || 'Failed to load notification settings.');
+  }
+  return {
+    settings: normalizeClientNotificationSettings(data.settings),
+    telegramConfigured: Boolean(data.telegramConfigured),
+  };
+}
+
+export async function updateAdminDemoNotificationSettings(
+  patch: Partial<Pick<DemoNotificationSettings, 'telegramEnabled' | 'notifyOnView' | 'notifyOnPlay'>>
+): Promise<{
+  settings: DemoNotificationSettings;
+  telegramConfigured: boolean;
+}> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch('/api/admin/demos/settings', {
+    method: 'PATCH',
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(patch),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || 'Failed to update notification settings.');
+  }
+  return {
+    settings: normalizeClientNotificationSettings(data.settings),
+    telegramConfigured: Boolean(data.telegramConfigured),
+  };
+}
+
+export async function sendAdminDemoTestTelegram(): Promise<void> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch('/api/admin/demos/settings/test-telegram', {
+    method: 'POST',
+    headers,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || 'Failed to send test Telegram notification.');
+  }
+}
+
+export async function setAdminDemoTelegramMuted(
+  id: string,
+  muted: boolean
+): Promise<SanitizedAdminDemo> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch(`/api/admin/demos/${encodeURIComponent(id)}/notifications`, {
+    method: 'PATCH',
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ muted }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || 'Failed to update alert preference for this demo.');
+  }
+  return data.demo;
 }
 
 export async function createAdminDemo(input: DemoFormInput): Promise<SanitizedAdminDemo> {
@@ -326,6 +431,12 @@ export async function trackPublicDemoEvent(
   reasonCode?: string
 ): Promise<void> {
   try {
+    let timeZone = '';
+    try {
+      timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      timeZone = '';
+    }
     await fetch(`/api/public/demos/${encodeURIComponent(slug)}/events`, {
       method: 'POST',
       headers: {
@@ -334,6 +445,7 @@ export async function trackPublicDemoEvent(
       body: JSON.stringify({
         eventType,
         ...(reasonCode ? { reasonCode } : {}),
+        ...(timeZone ? { timeZone } : {}),
       }),
       keepalive: true,
     });

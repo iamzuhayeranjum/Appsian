@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { get as blobGet, list as blobList, put as blobPut } from '@vercel/blob';
+import { resolveCountryFromHeadersAndTz } from './serverStore.ts';
 
 const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 const DEMOS_BLOB_PATH = 'appsian-private/demos_store.json';
@@ -73,6 +74,7 @@ export interface VoiceAgentDemoRecord {
   ctaText: string;
   ctaUrl: string;
   status: VoiceDemoStatus;
+  telegramAlertsMuted?: boolean;
   publishedAt: string | null;
   expiresAt: string | null;
   createdAt: string;
@@ -80,6 +82,22 @@ export interface VoiceAgentDemoRecord {
 }
 
 export type DemoDeviceType = 'Mobile' | 'Tablet' | 'Desktop';
+
+export interface DemoLocationInfo {
+  countryCode: string;
+  countryName: string;
+  city?: string;
+  region?: string;
+  location: string;
+}
+
+export interface DemoNotificationSettings {
+  telegramEnabled: boolean;
+  notifyOnView: boolean;
+  notifyOnPlay: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
 
 export interface VoiceAgentDemoEventRecord {
   id: string;
@@ -91,6 +109,11 @@ export interface VoiceAgentDemoEventRecord {
     reasonCode?: string;
     provider?: string;
     deviceType?: DemoDeviceType;
+    countryCode?: string;
+    countryName?: string;
+    city?: string;
+    region?: string;
+    location?: string;
   };
 }
 
@@ -103,6 +126,11 @@ export interface SanitizedDemoEventRecord {
     reasonCode?: string;
     provider?: string;
     deviceType?: DemoDeviceType;
+    countryCode?: string;
+    countryName?: string;
+    city?: string;
+    region?: string;
+    location?: string;
   };
 }
 
@@ -115,6 +143,12 @@ export interface VoiceDemoAuditRecord {
   createdAt: string;
 }
 
+export interface DemoAnalyticsLocationCount {
+  location: string;
+  countryCode: string;
+  count: number;
+}
+
 export interface DemoAnalyticsCounts {
   pageViews: number;
   callsStarted: number;
@@ -122,6 +156,9 @@ export interface DemoAnalyticsCounts {
   ctaClicks: number;
   callsFailed: number;
   lastViewedAt: string | null;
+  lastLocation: string | null;
+  lastCountryCode: string | null;
+  topLocations: DemoAnalyticsLocationCount[];
 }
 
 export interface SanitizedAdminDemo extends Omit<VoiceAgentDemoRecord, 'secretConfigEncrypted'> {
@@ -146,6 +183,27 @@ interface DemosStoreData {
   demos: VoiceAgentDemoRecord[];
   events: VoiceAgentDemoEventRecord[];
   auditLog: VoiceDemoAuditRecord[];
+  notificationSettings: DemoNotificationSettings;
+}
+
+function defaultDemoNotificationSettings(): DemoNotificationSettings {
+  return {
+    telegramEnabled: false,
+    notifyOnView: true,
+    notifyOnPlay: true,
+  };
+}
+
+function normalizeDemoNotificationSettings(raw: unknown): DemoNotificationSettings {
+  if (!raw || typeof raw !== 'object') return defaultDemoNotificationSettings();
+  const obj = raw as Record<string, unknown>;
+  return {
+    telegramEnabled: obj.telegramEnabled === true,
+    notifyOnView: obj.notifyOnView !== false,
+    notifyOnPlay: obj.notifyOnPlay !== false,
+    ...(typeof obj.updatedAt === 'string' && obj.updatedAt ? { updatedAt: obj.updatedAt } : {}),
+    ...(typeof obj.updatedBy === 'string' && obj.updatedBy ? { updatedBy: obj.updatedBy } : {}),
+  };
 }
 
 function emptyDemosStore(): DemosStoreData {
@@ -153,6 +211,7 @@ function emptyDemosStore(): DemosStoreData {
     demos: [],
     events: [],
     auditLog: [],
+    notificationSettings: defaultDemoNotificationSettings(),
   };
 }
 
@@ -288,6 +347,7 @@ async function readDemosStore(): Promise<DemosStoreData> {
         demos: Array.isArray(parsed?.demos) ? parsed.demos : [],
         events: Array.isArray(parsed?.events) ? parsed.events : [],
         auditLog: Array.isArray(parsed?.auditLog) ? parsed.auditLog : [],
+        notificationSettings: normalizeDemoNotificationSettings(parsed?.notificationSettings),
       };
     } catch {
       return emptyDemosStore();
@@ -302,6 +362,7 @@ async function readDemosStore(): Promise<DemosStoreData> {
       demos: Array.isArray(parsed?.demos) ? parsed.demos : [],
       events: Array.isArray(parsed?.events) ? parsed.events : [],
       auditLog: Array.isArray(parsed?.auditLog) ? parsed.auditLog : [],
+      notificationSettings: normalizeDemoNotificationSettings(parsed?.notificationSettings),
     };
   } catch {
     return emptyDemosStore();
@@ -313,6 +374,7 @@ async function writeDemosStore(store: DemosStoreData): Promise<void> {
     demos: store.demos,
     events: store.events.slice(0, 50000),
     auditLog: store.auditLog.slice(0, 2000),
+    notificationSettings: normalizeDemoNotificationSettings(store.notificationSettings),
   };
 
   if (IS_VERCEL) {
@@ -417,36 +479,76 @@ function appendDemoAudit(
   });
 }
 
+function emptyAnalyticsCounts(): DemoAnalyticsCounts {
+  return {
+    pageViews: 0,
+    callsStarted: 0,
+    callsCompleted: 0,
+    ctaClicks: 0,
+    callsFailed: 0,
+    lastViewedAt: null,
+    lastLocation: null,
+    lastCountryCode: null,
+    topLocations: [],
+  };
+}
+
 function computeAnalyticsByDemoId(
   events: VoiceAgentDemoEventRecord[]
 ): Map<string, DemoAnalyticsCounts> {
   const map = new Map<string, DemoAnalyticsCounts>();
+  const locMaps = new Map<string, Map<string, { location: string; countryCode: string; count: number }>>();
   for (const ev of events) {
     let counts = map.get(ev.demoId);
     if (!counts) {
-      counts = {
-        pageViews: 0,
-        callsStarted: 0,
-        callsCompleted: 0,
-        ctaClicks: 0,
-        callsFailed: 0,
-        lastViewedAt: null,
-      };
+      counts = emptyAnalyticsCounts();
       map.set(ev.demoId, counts);
     }
     if (ev.eventType === 'page_view') {
       counts.pageViews += 1;
+      const evLocation = (ev.metadata?.location || ev.metadata?.countryName || '').trim();
+      const evCountryCode = (ev.metadata?.countryCode || '').trim().toUpperCase();
       if (ev.createdAt) {
         const currentTs = counts.lastViewedAt ? Date.parse(counts.lastViewedAt) : -1;
         const evTs = Date.parse(ev.createdAt);
         if (!counts.lastViewedAt || (!Number.isNaN(evTs) && evTs > currentTs)) {
           counts.lastViewedAt = ev.createdAt;
+          counts.lastLocation = evLocation && evLocation !== 'Unknown' ? evLocation : null;
+          counts.lastCountryCode =
+            evCountryCode && evCountryCode !== 'UNKNOWN' ? evCountryCode : null;
+        }
+      }
+      if (evLocation) {
+        let locMap = locMaps.get(ev.demoId);
+        if (!locMap) {
+          locMap = new Map();
+          locMaps.set(ev.demoId, locMap);
+        }
+        const key = `${evCountryCode || 'UNKNOWN'}::${evLocation}`;
+        const existingLoc = locMap.get(key);
+        if (existingLoc) {
+          existingLoc.count += 1;
+        } else {
+          locMap.set(key, {
+            location: evLocation,
+            countryCode: evCountryCode || 'UNKNOWN',
+            count: 1,
+          });
         }
       }
     } else if (ev.eventType === 'demo_started') counts.callsStarted += 1;
     else if (ev.eventType === 'demo_completed') counts.callsCompleted += 1;
     else if (ev.eventType === 'contact_clicked') counts.ctaClicks += 1;
     else if (ev.eventType === 'call_failed') counts.callsFailed += 1;
+  }
+
+  for (const [demoId, counts] of map.entries()) {
+    const locMap = locMaps.get(demoId);
+    if (locMap) {
+      counts.topLocations = Array.from(locMap.values())
+        .sort((a, b) => b.count - a.count || a.location.localeCompare(b.location))
+        .slice(0, 8);
+    }
   }
   return map;
 }
@@ -458,15 +560,9 @@ function sanitizeDemoForAdmin(
   const { secretConfigEncrypted: _hidden, ...rest } = demo;
   return {
     ...rest,
+    telegramAlertsMuted: Boolean(demo.telegramAlertsMuted),
     effectiveStatus: getEffectiveDemoStatus(demo),
-    analytics: analyticsMap.get(demo.id) || {
-      pageViews: 0,
-      callsStarted: 0,
-      callsCompleted: 0,
-      ctaClicks: 0,
-      callsFailed: 0,
-      lastViewedAt: null,
-    },
+    analytics: analyticsMap.get(demo.id) || emptyAnalyticsCounts(),
   };
 }
 
@@ -656,6 +752,8 @@ function normalizeAndValidateInput(
 export async function listAdminVoiceDemos(): Promise<{
   demos: SanitizedAdminDemo[];
   auditLog: VoiceDemoAuditRecord[];
+  notificationSettings: DemoNotificationSettings;
+  telegramConfigured: boolean;
 }> {
   const store = await readDemosStore();
   const analyticsMap = computeAnalyticsByDemoId(store.events);
@@ -665,6 +763,8 @@ export async function listAdminVoiceDemos(): Promise<{
   return {
     demos,
     auditLog: [...store.auditLog].slice(0, 120),
+    notificationSettings: store.notificationSettings,
+    telegramConfigured: isDemoTelegramConfigured(),
   };
 }
 
@@ -672,6 +772,8 @@ export async function getAdminVoiceDemoById(id: string): Promise<{
   demo: SanitizedAdminDemo;
   auditLog: VoiceDemoAuditRecord[];
   recentEvents: SanitizedDemoEventRecord[];
+  notificationSettings: DemoNotificationSettings;
+  telegramConfigured: boolean;
 }> {
   const store = await readDemosStore();
   const demo = store.demos.find((d) => d.id === id);
@@ -693,12 +795,19 @@ export async function getAdminVoiceDemoById(id: string): Promise<{
         ...(e.metadata?.provider ? { provider: e.metadata.provider } : {}),
         ...(e.metadata?.reasonCode ? { reasonCode: e.metadata.reasonCode } : {}),
         ...(e.metadata?.deviceType ? { deviceType: e.metadata.deviceType } : {}),
+        ...(e.metadata?.countryCode ? { countryCode: e.metadata.countryCode } : {}),
+        ...(e.metadata?.countryName ? { countryName: e.metadata.countryName } : {}),
+        ...(e.metadata?.city ? { city: e.metadata.city } : {}),
+        ...(e.metadata?.region ? { region: e.metadata.region } : {}),
+        ...(e.metadata?.location ? { location: e.metadata.location } : {}),
       },
     }));
   return {
     demo: sanitizeDemoForAdmin(demo, analyticsMap),
     auditLog: demoAudit,
     recentEvents,
+    notificationSettings: store.notificationSettings,
+    telegramConfigured: isDemoTelegramConfigured(),
   };
 }
 
@@ -1190,12 +1299,360 @@ export function parseDemoDeviceType(
   return 'Desktop';
 }
 
+function sanitizeGeoHeaderValue(raw: string | string[] | undefined): string {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== 'string') return '';
+  let decoded = first.trim();
+  if (!decoded) return '';
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw trimmed string if malformed percent-encoding
+  }
+  const cleaned = decoded
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  const lower = cleaned.toLowerCase();
+  if (!cleaned || lower === 'unknown' || lower === 'xx' || lower === 'zz' || lower === '(not set)' || lower === '-') {
+    return '';
+  }
+  return cleaned;
+}
+
+export function resolveDemoLocationFromHeadersAndTz(
+  headers: Record<string, string | string[] | undefined>,
+  timeZone?: string
+): DemoLocationInfo {
+  const { countryCode, countryName } = resolveCountryFromHeadersAndTz(headers, timeZone);
+
+  const cityKeys = [
+    'x-vercel-ip-city',
+    'cf-ipcity',
+    'x-appengine-city',
+    'cloudfront-viewer-city',
+  ];
+  const regionKeys = [
+    'x-vercel-ip-country-region',
+    'cf-region',
+    'x-appengine-region',
+    'cloudfront-viewer-country-region',
+  ];
+
+  let city = '';
+  for (const key of cityKeys) {
+    city = sanitizeGeoHeaderValue(headers[key]);
+    if (city) break;
+  }
+
+  let region = '';
+  for (const key of regionKeys) {
+    region = sanitizeGeoHeaderValue(headers[key]);
+    if (region) break;
+  }
+
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const addPart = (val: string) => {
+    const clean = val.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    parts.push(clean);
+  };
+
+  if (city) addPart(city);
+  if (region) addPart(region);
+  if (countryCode !== 'UNKNOWN' && countryName && countryName !== 'Unknown') {
+    addPart(countryName);
+  }
+
+  return {
+    countryCode,
+    countryName,
+    ...(city ? { city } : {}),
+    ...(region ? { region } : {}),
+    location: parts.length > 0 ? parts.join(', ') : 'Unknown',
+  };
+}
+
+function escapeDemoTelegramHtml(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function countryCodeToFlag(countryCode?: string): string {
+  const code = String(countryCode || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code) || code === 'UNKNOWN') return '🌍';
+  return String.fromCodePoint(
+    0x1f1e6 + (code.charCodeAt(0) - 65),
+    0x1f1e6 + (code.charCodeAt(1) - 65)
+  );
+}
+
+function formatDemoProviderLabel(provider: VoiceDemoProviderId): string {
+  if (provider === 'retell') return 'Retell AI';
+  if (provider === 'elevenlabs') return 'ElevenLabs';
+  return 'Vapi';
+}
+
+function getValidatedTelegramCredentials(): { botToken: string; chatId: string } | null {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!botToken || !chatId) return null;
+  if (!/^[A-Za-z0-9:_-]{10,200}$/.test(botToken)) return null;
+  return { botToken, chatId };
+}
+
+export function isDemoTelegramConfigured(): boolean {
+  return Boolean(getValidatedTelegramCredentials());
+}
+
+export async function getDemoNotificationSettings(): Promise<{
+  settings: DemoNotificationSettings;
+  telegramConfigured: boolean;
+}> {
+  const store = await readDemosStore();
+  return {
+    settings: store.notificationSettings,
+    telegramConfigured: isDemoTelegramConfigured(),
+  };
+}
+
+export async function updateDemoNotificationSettings(params: {
+  patch: Partial<Pick<DemoNotificationSettings, 'telegramEnabled' | 'notifyOnView' | 'notifyOnPlay'>>;
+  actorEmail: string;
+}): Promise<{ settings: DemoNotificationSettings; telegramConfigured: boolean }> {
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const prev = store.notificationSettings;
+    const next: DemoNotificationSettings = {
+      telegramEnabled:
+        typeof params.patch.telegramEnabled === 'boolean'
+          ? params.patch.telegramEnabled
+          : prev.telegramEnabled,
+      notifyOnView:
+        typeof params.patch.notifyOnView === 'boolean'
+          ? params.patch.notifyOnView
+          : prev.notifyOnView,
+      notifyOnPlay:
+        typeof params.patch.notifyOnPlay === 'boolean'
+          ? params.patch.notifyOnPlay
+          : prev.notifyOnPlay,
+      updatedAt: new Date().toISOString(),
+      updatedBy: params.actorEmail,
+    };
+    store.notificationSettings = next;
+    await writeDemosStore(store);
+    return {
+      settings: next,
+      telegramConfigured: isDemoTelegramConfigured(),
+    };
+  });
+}
+
+export async function updateDemoNotificationOverride(params: {
+  id: string;
+  muted: boolean;
+  actorEmail: string;
+}): Promise<SanitizedAdminDemo> {
+  return withDemoStoreLock(async () => {
+    const store = await readDemosStore();
+    const idx = store.demos.findIndex((d) => d.id === params.id);
+    if (idx < 0) {
+      throw new Error('Demo not found.');
+    }
+    const existing = store.demos[idx];
+    const updated: VoiceAgentDemoRecord = {
+      ...existing,
+      telegramAlertsMuted: Boolean(params.muted),
+    };
+    store.demos[idx] = updated;
+    appendDemoAudit(store, {
+      demoId: updated.id,
+      action: params.muted ? 'demo_telegram_muted' : 'demo_telegram_unmuted',
+      actorEmail: params.actorEmail,
+      summary: params.muted
+        ? `Muted Telegram alerts for "${updated.businessName}"`
+        : `Enabled Telegram alerts for "${updated.businessName}"`,
+    });
+    await writeDemosStore(store);
+    return sanitizeDemoForAdmin(updated, computeAnalyticsByDemoId(store.events));
+  });
+}
+
+async function postTelegramMessage(lines: string[]): Promise<{ ok: boolean; error?: string }> {
+  const creds = getValidatedTelegramCredentials();
+  if (!creds) {
+    return {
+      ok: false,
+      error: 'Telegram is not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on the server.',
+    };
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${creds.botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: creds.chatId,
+        text: lines.join('\n').slice(0, 3900),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let description = `Telegram returned HTTP ${res.status}.`;
+      try {
+        const data = (await res.json()) as { description?: string };
+        if (typeof data?.description === 'string' && data.description.trim()) {
+          description = data.description.trim().slice(0, 200);
+        }
+      } catch {
+        // Ignore parse failure
+      }
+      return { ok: false, error: description };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      error: isAbort ? 'Telegram request timed out.' : 'Failed to reach Telegram API.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+const demoTelegramCooldown = new Map<string, number>();
+const demoTelegramTestCooldown = new Map<string, number>();
+
+export async function sendDemoTelegramAlert(params: {
+  eventType: 'page_view' | 'demo_started';
+  businessName: string;
+  slug: string;
+  provider: VoiceDemoProviderId;
+  location?: DemoLocationInfo;
+  deviceType?: DemoDeviceType;
+  clientIp?: string;
+  origin?: string;
+}): Promise<void> {
+  if (!isDemoTelegramConfigured()) return;
+  const now = Date.now();
+  const cooldownMs = 60 * 1000;
+  const key = `${params.clientIp || 'unknown'}::${params.slug}::${params.eventType}`;
+  const lastSent = demoTelegramCooldown.get(key) || 0;
+  if (now - lastSent < cooldownMs) return;
+  demoTelegramCooldown.set(key, now);
+  if (demoTelegramCooldown.size > 4000) {
+    for (const [k, ts] of demoTelegramCooldown.entries()) {
+      if (now - ts >= cooldownMs) demoTelegramCooldown.delete(k);
+    }
+  }
+
+  const heading =
+    params.eventType === 'demo_started'
+      ? '🎙️ <b>Demo Played (Call Started)</b>'
+      : '👀 <b>Demo Viewed</b>';
+  const flag = countryCodeToFlag(params.location?.countryCode);
+  const locationText = params.location?.location || 'Unknown';
+  const safeOrigin =
+    typeof params.origin === 'string' && /^https?:\/\/[^/\s]+/i.test(params.origin.trim())
+      ? params.origin.trim().replace(/\/+$/, '')
+      : '';
+  const demoUrl = safeOrigin ? `${safeOrigin}/demo/${params.slug}` : `/demo/${params.slug}`;
+  const utcTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+  const lines = [
+    heading,
+    `<b>Business:</b> ${escapeDemoTelegramHtml(params.businessName)}`,
+    `<b>Location:</b> ${flag} ${escapeDemoTelegramHtml(locationText)}`,
+    `<b>Device:</b> ${escapeDemoTelegramHtml(params.deviceType || 'Unknown')}`,
+    `<b>Provider:</b> ${escapeDemoTelegramHtml(formatDemoProviderLabel(params.provider))}`,
+    `<b>Demo Link:</b> ${escapeDemoTelegramHtml(demoUrl)}`,
+    `<b>Time:</b> ${escapeDemoTelegramHtml(utcTime)} UTC`,
+  ];
+
+  const result = await postTelegramMessage(lines);
+  if (!result.ok) {
+    console.error('[notify] Demo Telegram alert failed:', result.error);
+  }
+}
+
+export async function sendTestDemoTelegramAlert(params: {
+  actorEmail: string;
+  origin?: string;
+}): Promise<{ ok: boolean; status: number; error?: string }> {
+  if (!isDemoTelegramConfigured()) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'Telegram is not configured. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to your server environment variables.',
+    };
+  }
+  const now = Date.now();
+  const key = (params.actorEmail || 'admin').toLowerCase();
+  const last = demoTelegramTestCooldown.get(key) || 0;
+  if (now - last < 15 * 1000) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Please wait a few seconds before sending another test notification.',
+    };
+  }
+  demoTelegramTestCooldown.set(key, now);
+
+  const store = await readDemosStore();
+  const s = store.notificationSettings;
+  const safeOrigin =
+    typeof params.origin === 'string' && /^https?:\/\/[^/\s]+/i.test(params.origin.trim())
+      ? params.origin.trim().replace(/\/+$/, '')
+      : '';
+  const utcTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+  const lines = [
+    '✅ <b>Demo Telegram Alerts Connected</b>',
+    `<b>Status:</b> ${s.telegramEnabled ? 'Enabled' : 'Paused (toggle on in Demo Analytics)'}`,
+    `<b>On Demo Viewed:</b> ${s.notifyOnView ? 'On' : 'Off'}`,
+    `<b>On Demo Played:</b> ${s.notifyOnPlay ? 'On' : 'Off'}`,
+    ...(safeOrigin ? [`<b>Admin Panel:</b> ${escapeDemoTelegramHtml(safeOrigin)}/admin`] : []),
+    `<b>Sent:</b> ${escapeDemoTelegramHtml(utcTime)} UTC`,
+  ];
+
+  const result = await postTelegramMessage(lines);
+  if (!result.ok) {
+    return { ok: false, status: 502, error: result.error || 'Failed to send test alert.' };
+  }
+  return { ok: true, status: 200 };
+}
+
 export async function recordPublicVoiceDemoEvent(params: {
   slug: string;
   eventType: VoiceDemoEventType;
   reasonCode?: string;
   deviceType?: DemoDeviceType;
-}): Promise<{ recorded: boolean; status?: string }> {
+  location?: DemoLocationInfo;
+}): Promise<{
+  recorded: boolean;
+  status?: string;
+  demo?: {
+    id: string;
+    businessName: string;
+    slug: string;
+    provider: VoiceDemoProviderId;
+    telegramAlertsMuted: boolean;
+  };
+  notificationSettings?: DemoNotificationSettings;
+}> {
   const cleanSlug = String(params.slug || '').trim().toLowerCase();
   if (!cleanSlug || !ALLOWED_DEMO_EVENT_TYPES.includes(params.eventType)) {
     return { recorded: false, status: 'invalid_payload' };
@@ -1220,6 +1677,17 @@ export async function recordPublicVoiceDemoEvent(params: {
         ? params.deviceType
         : undefined;
 
+    const loc = params.location;
+    const locationMeta = loc
+      ? {
+          countryCode: loc.countryCode,
+          countryName: loc.countryName,
+          ...(loc.city ? { city: loc.city } : {}),
+          ...(loc.region ? { region: loc.region } : {}),
+          location: loc.location,
+        }
+      : {};
+
     store.events.unshift({
       id: `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
       demoId: demo.id,
@@ -1230,10 +1698,21 @@ export async function recordPublicVoiceDemoEvent(params: {
         provider: demo.provider,
         ...(safeReason ? { reasonCode: safeReason } : {}),
         ...(safeDevice ? { deviceType: safeDevice } : {}),
+        ...locationMeta,
       },
     });
 
     await writeDemosStore(store);
-    return { recorded: true };
+    return {
+      recorded: true,
+      demo: {
+        id: demo.id,
+        businessName: demo.businessName,
+        slug: demo.slug,
+        provider: demo.provider,
+        telegramAlertsMuted: Boolean(demo.telegramAlertsMuted),
+      },
+      notificationSettings: store.notificationSettings,
+    };
   });
 }

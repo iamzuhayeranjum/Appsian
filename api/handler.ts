@@ -653,10 +653,47 @@ const RESERVED_DEMO_SLUGS = new Set([
   'favicon', 'founding-pilot', 'login', 'logos', 'new', 'privacy', 'resources', 'terms',
 ]);
 
+interface DemoNotificationSettings {
+  telegramEnabled: boolean;
+  notifyOnView: boolean;
+  notifyOnPlay: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+interface DemoLocationInfo {
+  countryCode: string;
+  countryName: string;
+  city?: string;
+  region?: string;
+  location: string;
+}
+
 interface DemosStoreData {
   demos: any[];
   events: any[];
   auditLog: any[];
+  notificationSettings: DemoNotificationSettings;
+}
+
+function defaultDemoNotificationSettings(): DemoNotificationSettings {
+  return {
+    telegramEnabled: false,
+    notifyOnView: true,
+    notifyOnPlay: true,
+  };
+}
+
+function normalizeDemoNotificationSettings(raw: unknown): DemoNotificationSettings {
+  if (!raw || typeof raw !== 'object') return defaultDemoNotificationSettings();
+  const obj = raw as Record<string, unknown>;
+  return {
+    telegramEnabled: obj.telegramEnabled === true,
+    notifyOnView: obj.notifyOnView !== false,
+    notifyOnPlay: obj.notifyOnPlay !== false,
+    ...(typeof obj.updatedAt === 'string' && obj.updatedAt ? { updatedAt: obj.updatedAt } : {}),
+    ...(typeof obj.updatedBy === 'string' && obj.updatedBy ? { updatedBy: obj.updatedBy } : {}),
+  };
 }
 
 async function readDemosStore(): Promise<DemosStoreData> {
@@ -665,6 +702,7 @@ async function readDemosStore(): Promise<DemosStoreData> {
     demos: Array.isArray(data?.demos) ? data.demos : [],
     events: Array.isArray(data?.events) ? data.events : [],
     auditLog: Array.isArray(data?.auditLog) ? data.auditLog : [],
+    notificationSettings: normalizeDemoNotificationSettings(data?.notificationSettings),
   };
 }
 
@@ -676,6 +714,7 @@ async function writeDemosStore(data: DemosStoreData): Promise<void> {
     demos: data.demos,
     events: data.events.slice(0, 50000),
     auditLog: data.auditLog.slice(0, 2000),
+    notificationSettings: normalizeDemoNotificationSettings(data.notificationSettings),
   });
 }
 
@@ -713,34 +752,73 @@ function getEffectiveDemoStatus(demo: any): DemoStatus {
   return demo.status || 'draft';
 }
 
+function emptyDemoAnalyticsCounts() {
+  return {
+    pageViews: 0,
+    callsStarted: 0,
+    callsCompleted: 0,
+    ctaClicks: 0,
+    callsFailed: 0,
+    lastViewedAt: null as string | null,
+    lastLocation: null as string | null,
+    lastCountryCode: null as string | null,
+    topLocations: [] as { location: string; countryCode: string; count: number }[],
+  };
+}
+
 function computeDemoAnalyticsMap(events: any[]): Map<string, any> {
   const map = new Map<string, any>();
+  const locMaps = new Map<string, Map<string, { location: string; countryCode: string; count: number }>>();
   for (const ev of events) {
     let counts = map.get(ev.demoId);
     if (!counts) {
-      counts = {
-        pageViews: 0,
-        callsStarted: 0,
-        callsCompleted: 0,
-        ctaClicks: 0,
-        callsFailed: 0,
-        lastViewedAt: null,
-      };
+      counts = emptyDemoAnalyticsCounts();
       map.set(ev.demoId, counts);
     }
     if (ev.eventType === 'page_view') {
       counts.pageViews += 1;
+      const evLocation = String(ev.metadata?.location || ev.metadata?.countryName || '').trim();
+      const evCountryCode = String(ev.metadata?.countryCode || '').trim().toUpperCase();
       if (ev.createdAt) {
         const currentTs = counts.lastViewedAt ? Date.parse(counts.lastViewedAt) : -1;
         const evTs = Date.parse(ev.createdAt);
         if (!counts.lastViewedAt || (!Number.isNaN(evTs) && evTs > currentTs)) {
           counts.lastViewedAt = ev.createdAt;
+          counts.lastLocation = evLocation && evLocation !== 'Unknown' ? evLocation : null;
+          counts.lastCountryCode =
+            evCountryCode && evCountryCode !== 'UNKNOWN' ? evCountryCode : null;
+        }
+      }
+      if (evLocation) {
+        let locMap = locMaps.get(ev.demoId);
+        if (!locMap) {
+          locMap = new Map();
+          locMaps.set(ev.demoId, locMap);
+        }
+        const key = `${evCountryCode || 'UNKNOWN'}::${evLocation}`;
+        const existingLoc = locMap.get(key);
+        if (existingLoc) {
+          existingLoc.count += 1;
+        } else {
+          locMap.set(key, {
+            location: evLocation,
+            countryCode: evCountryCode || 'UNKNOWN',
+            count: 1,
+          });
         }
       }
     } else if (ev.eventType === 'demo_started') counts.callsStarted += 1;
     else if (ev.eventType === 'demo_completed') counts.callsCompleted += 1;
     else if (ev.eventType === 'contact_clicked') counts.ctaClicks += 1;
     else if (ev.eventType === 'call_failed') counts.callsFailed += 1;
+  }
+  for (const [demoId, counts] of map.entries()) {
+    const locMap = locMaps.get(demoId);
+    if (locMap) {
+      counts.topLocations = Array.from(locMap.values())
+        .sort((a, b) => b.count - a.count || a.location.localeCompare(b.location))
+        .slice(0, 8);
+    }
   }
   return map;
 }
@@ -755,14 +833,194 @@ function parseVercelDemoDeviceType(
   return 'Desktop';
 }
 
+function sanitizeVercelGeoHeader(raw: string | string[] | undefined): string {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== 'string') return '';
+  let decoded = first.trim();
+  if (!decoded) return '';
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep trimmed value on malformed encoding
+  }
+  const cleaned = decoded
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  const lower = cleaned.toLowerCase();
+  if (!cleaned || lower === 'unknown' || lower === 'xx' || lower === 'zz' || lower === '(not set)' || lower === '-') {
+    return '';
+  }
+  return cleaned;
+}
+
+function resolveVercelDemoLocation(headers: Record<string, any>, timeZone?: string): DemoLocationInfo {
+  const { countryCode, countryName } = resolveCalcCountry(headers, timeZone);
+  const cityKeys = ['x-vercel-ip-city', 'cf-ipcity', 'x-appengine-city', 'cloudfront-viewer-city'];
+  const regionKeys = [
+    'x-vercel-ip-country-region',
+    'cf-region',
+    'x-appengine-region',
+    'cloudfront-viewer-country-region',
+  ];
+  let city = '';
+  for (const key of cityKeys) {
+    city = sanitizeVercelGeoHeader(headers[key]);
+    if (city) break;
+  }
+  let region = '';
+  for (const key of regionKeys) {
+    region = sanitizeVercelGeoHeader(headers[key]);
+    if (region) break;
+  }
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const addPart = (val: string) => {
+    const clean = val.trim();
+    if (!clean) return;
+    const k = clean.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    parts.push(clean);
+  };
+  if (city) addPart(city);
+  if (region) addPart(region);
+  if (countryCode !== 'UNKNOWN' && countryName && countryName !== 'Unknown') addPart(countryName);
+  return {
+    countryCode,
+    countryName,
+    ...(city ? { city } : {}),
+    ...(region ? { region } : {}),
+    location: parts.length > 0 ? parts.join(', ') : 'Unknown',
+  };
+}
+
+function demoCountryCodeToFlag(countryCode?: string): string {
+  const code = String(countryCode || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code) || code === 'UNKNOWN') return '🌍';
+  return String.fromCodePoint(
+    0x1f1e6 + (code.charCodeAt(0) - 65),
+    0x1f1e6 + (code.charCodeAt(1) - 65)
+  );
+}
+
+function getVercelDemoTelegramCreds(): { botToken: string; chatId: string } | null {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!botToken || !chatId) return null;
+  if (!/^[A-Za-z0-9:_-]{10,200}$/.test(botToken)) return null;
+  return { botToken, chatId };
+}
+
+function isVercelDemoTelegramConfigured(): boolean {
+  return Boolean(getVercelDemoTelegramCreds());
+}
+
+async function postVercelDemoTelegramMessage(
+  lines: string[]
+): Promise<{ ok: boolean; error?: string }> {
+  const creds = getVercelDemoTelegramCreds();
+  if (!creds) {
+    return {
+      ok: false,
+      error: 'Telegram is not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on the server.',
+    };
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${creds.botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: creds.chatId,
+        text: lines.join('\n').slice(0, 3900),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let description = `Telegram returned HTTP ${res.status}.`;
+      try {
+        const data = (await res.json()) as { description?: string };
+        if (typeof data?.description === 'string' && data.description.trim()) {
+          description = data.description.trim().slice(0, 200);
+        }
+      } catch {
+        // Ignore parse failure
+      }
+      return { ok: false, error: description };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.name === 'AbortError' ? 'Telegram request timed out.' : 'Failed to reach Telegram API.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+const vercelDemoTelegramCooldown = new Map<string, number>();
+const vercelDemoTelegramTestCooldown = new Map<string, number>();
+
+async function sendVercelDemoTelegramAlert(params: {
+  eventType: 'page_view' | 'demo_started';
+  businessName: string;
+  slug: string;
+  provider: string;
+  location: DemoLocationInfo;
+  deviceType?: string;
+  clientIp: string;
+  origin: string;
+}): Promise<void> {
+  if (!isVercelDemoTelegramConfigured()) return;
+  const now = Date.now();
+  const cooldownMs = 60 * 1000;
+  const key = `${params.clientIp || 'unknown'}::${params.slug}::${params.eventType}`;
+  if (now - (vercelDemoTelegramCooldown.get(key) || 0) < cooldownMs) return;
+  vercelDemoTelegramCooldown.set(key, now);
+  if (vercelDemoTelegramCooldown.size > 4000) {
+    for (const [k, ts] of vercelDemoTelegramCooldown.entries()) {
+      if (now - ts >= cooldownMs) vercelDemoTelegramCooldown.delete(k);
+    }
+  }
+  const heading =
+    params.eventType === 'demo_started'
+      ? '🎙️ <b>Demo Played (Call Started)</b>'
+      : '👀 <b>Demo Viewed</b>';
+  const flag = demoCountryCodeToFlag(params.location.countryCode);
+  const providerLabel =
+    params.provider === 'retell' ? 'Retell AI' : params.provider === 'elevenlabs' ? 'ElevenLabs' : 'Vapi';
+  const safeOrigin = /^https?:\/\/[^/\s]+/i.test(params.origin.trim())
+    ? params.origin.trim().replace(/\/+$/, '')
+    : '';
+  const demoUrl = safeOrigin ? `${safeOrigin}/demo/${params.slug}` : `/demo/${params.slug}`;
+  const utcTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const result = await postVercelDemoTelegramMessage([
+    heading,
+    `<b>Business:</b> ${escapeTelegramHtml(params.businessName)}`,
+    `<b>Location:</b> ${flag} ${escapeTelegramHtml(params.location.location || 'Unknown')}`,
+    `<b>Device:</b> ${escapeTelegramHtml(params.deviceType || 'Unknown')}`,
+    `<b>Provider:</b> ${escapeTelegramHtml(providerLabel)}`,
+    `<b>Demo Link:</b> ${escapeTelegramHtml(demoUrl)}`,
+    `<b>Time:</b> ${escapeTelegramHtml(utcTime)} UTC`,
+  ]);
+  if (!result.ok) {
+    console.error('[notify] Demo Telegram alert failed:', result.error);
+  }
+}
+
 function sanitizeDemoForAdmin(demo: any, analyticsMap: Map<string, any>) {
   const { secretConfigEncrypted: _hidden, ...rest } = demo;
   return {
     ...rest,
+    telegramAlertsMuted: Boolean(demo.telegramAlertsMuted),
     effectiveStatus: getEffectiveDemoStatus(demo),
-    analytics: analyticsMap.get(demo.id) || {
-      pageViews: 0, callsStarted: 0, callsCompleted: 0, ctaClicks: 0, callsFailed: 0, lastViewedAt: null,
-    },
+    analytics: analyticsMap.get(demo.id) || emptyDemoAnalyticsCounts(),
   };
 }
 
@@ -3767,7 +4025,8 @@ export default async function handler(req: any, res: any) {
       if (isBotUserAgent(req.headers['user-agent'])) {
         return sendJson(res, 200, { ok: true, ignored: 'bot' });
       }
-      if (!checkVercelDemoEventRateLimit(getClientIp(req), slug, eventType)) {
+      const clientIp = getClientIp(req);
+      if (!checkVercelDemoEventRateLimit(clientIp, slug, eventType)) {
         return sendJson(res, 429, { ok: false, error: 'Too many events recorded.' });
       }
       const store = await readDemosStore();
@@ -3779,7 +4038,10 @@ export default async function handler(req: any, res: any) {
         typeof body?.reasonCode === 'string'
           ? body.reasonCode.replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 60)
           : '';
+      const timeZone =
+        typeof body?.timeZone === 'string' ? body.timeZone.slice(0, 80) : undefined;
       const deviceType = parseVercelDemoDeviceType(req.headers['user-agent']);
+      const location = resolveVercelDemoLocation(req.headers, timeZone);
       store.events.unshift({
         id: `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
         demoId: demo.id,
@@ -3790,9 +4052,38 @@ export default async function handler(req: any, res: any) {
           provider: demo.provider,
           ...(safeReason ? { reasonCode: safeReason } : {}),
           ...(deviceType ? { deviceType } : {}),
+          countryCode: location.countryCode,
+          countryName: location.countryName,
+          ...(location.city ? { city: location.city } : {}),
+          ...(location.region ? { region: location.region } : {}),
+          location: location.location,
         },
       });
       await writeDemosStore(store);
+
+      const settings = store.notificationSettings;
+      const shouldNotify =
+        Boolean(settings?.telegramEnabled) &&
+        !demo.telegramAlertsMuted &&
+        ((eventType === 'page_view' && Boolean(settings?.notifyOnView)) ||
+          (eventType === 'demo_started' && Boolean(settings?.notifyOnPlay)));
+      if (shouldNotify && (eventType === 'page_view' || eventType === 'demo_started')) {
+        try {
+          await sendVercelDemoTelegramAlert({
+            eventType,
+            businessName: String(demo.businessName || demo.slug),
+            slug: String(demo.slug),
+            provider: String(demo.provider || 'vapi'),
+            location,
+            deviceType,
+            clientIp,
+            origin: getRequestOrigin(req),
+          });
+        } catch {
+          // Never fail analytics tracking because of Telegram delivery issues
+        }
+      }
+
       return sendJson(res, 200, { ok: true, recorded: true });
     }
 
@@ -3805,7 +4096,13 @@ export default async function handler(req: any, res: any) {
       const demos = [...store.demos]
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
         .map((d) => sanitizeDemoForAdmin(d, analyticsMap));
-      return sendJson(res, 200, { ok: true, demos, auditLog: [...store.auditLog].slice(0, 120) });
+      return sendJson(res, 200, {
+        ok: true,
+        demos,
+        auditLog: [...store.auditLog].slice(0, 120),
+        notificationSettings: store.notificationSettings,
+        telegramConfigured: isVercelDemoTelegramConfigured(),
+      });
     }
 
     // Admin Demo Preview: GET /api/admin/demos/preview/:slug
@@ -3856,6 +4153,115 @@ export default async function handler(req: any, res: any) {
       }
     }
 
+    // Admin Demo Notification Settings (must match BEFORE /api/admin/demos/:id)
+    if (pathname === '/api/admin/demos/settings' && (method === 'GET' || method === 'PATCH')) {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      if (method === 'GET') {
+        const store = await readDemosStore();
+        return sendJson(res, 200, {
+          ok: true,
+          settings: store.notificationSettings,
+          telegramConfigured: isVercelDemoTelegramConfigured(),
+        });
+      }
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 503, { ok: false, error: 'Vercel Blob storage is not configured.' });
+      }
+      const b = await readJsonBody(req, 4096);
+      const store = await readDemosStore();
+      const prev = store.notificationSettings;
+      const next: DemoNotificationSettings = {
+        telegramEnabled:
+          typeof b?.telegramEnabled === 'boolean' ? b.telegramEnabled : prev.telegramEnabled,
+        notifyOnView: typeof b?.notifyOnView === 'boolean' ? b.notifyOnView : prev.notifyOnView,
+        notifyOnPlay: typeof b?.notifyOnPlay === 'boolean' ? b.notifyOnPlay : prev.notifyOnPlay,
+        updatedAt: new Date().toISOString(),
+        updatedBy: authResult.user.email || ADMIN_EMAIL,
+      };
+      store.notificationSettings = next;
+      await writeDemosStore(store);
+      return sendJson(res, 200, {
+        ok: true,
+        settings: next,
+        telegramConfigured: isVercelDemoTelegramConfigured(),
+      });
+    }
+
+    if (pathname === '/api/admin/demos/settings/test-telegram' && method === 'POST') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      if (!isVercelDemoTelegramConfigured()) {
+        return sendJson(res, 400, {
+          ok: false,
+          error:
+            'Telegram is not configured. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to your Vercel environment variables.',
+        });
+      }
+      const now = Date.now();
+      const key = (authResult.user.email || 'admin').toLowerCase();
+      if (now - (vercelDemoTelegramTestCooldown.get(key) || 0) < 15 * 1000) {
+        return sendJson(res, 429, {
+          ok: false,
+          error: 'Please wait a few seconds before sending another test notification.',
+        });
+      }
+      vercelDemoTelegramTestCooldown.set(key, now);
+      const store = await readDemosStore();
+      const s = store.notificationSettings;
+      const origin = getRequestOrigin(req);
+      const safeOrigin = /^https?:\/\/[^/\s]+/i.test(origin.trim())
+        ? origin.trim().replace(/\/+$/, '')
+        : '';
+      const utcTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      const result = await postVercelDemoTelegramMessage([
+        '✅ <b>Demo Telegram Alerts Connected</b>',
+        `<b>Status:</b> ${s.telegramEnabled ? 'Enabled' : 'Paused (toggle on in Demo Analytics)'}`,
+        `<b>On Demo Viewed:</b> ${s.notifyOnView ? 'On' : 'Off'}`,
+        `<b>On Demo Played:</b> ${s.notifyOnPlay ? 'On' : 'Off'}`,
+        ...(safeOrigin ? [`<b>Admin Panel:</b> ${escapeTelegramHtml(safeOrigin)}/admin`] : []),
+        `<b>Sent:</b> ${escapeTelegramHtml(utcTime)} UTC`,
+      ]);
+      if (!result.ok) {
+        return sendJson(res, 502, { ok: false, error: result.error || 'Failed to send test alert.' });
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Admin Demo Per-Demo Notification Override (does NOT unpublish live demos)
+    const adminDemoNotifMatch = pathname.match(/^\/api\/admin\/demos\/([^/]+)\/notifications$/);
+    if (adminDemoNotifMatch && method === 'PATCH') {
+      const authResult = await authenticateAdmin(req);
+      if (authResult.ok === false) return sendJson(res, authResult.status, { ok: false, error: authResult.error });
+      if (!hasVercelBlobConfig()) {
+        return sendJson(res, 503, { ok: false, error: 'Vercel Blob storage is not configured.' });
+      }
+      const id = decodeURIComponent(adminDemoNotifMatch[1]).trim();
+      const b = await readJsonBody(req, 4096);
+      const muted = b?.muted === true;
+      const store = await readDemosStore();
+      const idx = store.demos.findIndex((d) => d.id === id);
+      if (idx < 0) return sendJson(res, 404, { ok: false, error: 'Demo not found.' });
+      const existing = store.demos[idx];
+      const updated = { ...existing, telegramAlertsMuted: muted };
+      store.demos[idx] = updated;
+      store.auditLog.unshift({
+        id: `daud_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        demoId: updated.id,
+        action: muted ? 'demo_telegram_muted' : 'demo_telegram_unmuted',
+        actorEmail: authResult.user.email || ADMIN_EMAIL,
+        summary: muted
+          ? `Muted Telegram alerts for "${updated.businessName}"`
+          : `Enabled Telegram alerts for "${updated.businessName}"`,
+        createdAt: new Date().toISOString(),
+      });
+      await writeDemosStore(store);
+      return sendJson(res, 200, {
+        ok: true,
+        demo: sanitizeDemoForAdmin(updated, computeDemoAnalyticsMap(store.events)),
+      });
+    }
+
     // Admin Demo Detail / Update / Delete: /api/admin/demos/:id
     const adminDemoIdMatch = pathname.match(/^\/api\/admin\/demos\/([^/]+)$/);
     if (adminDemoIdMatch) {
@@ -3881,6 +4287,11 @@ export default async function handler(req: any, res: any) {
               ...(e.metadata?.provider ? { provider: e.metadata.provider } : {}),
               ...(e.metadata?.reasonCode ? { reasonCode: e.metadata.reasonCode } : {}),
               ...(e.metadata?.deviceType ? { deviceType: e.metadata.deviceType } : {}),
+              ...(e.metadata?.countryCode ? { countryCode: e.metadata.countryCode } : {}),
+              ...(e.metadata?.countryName ? { countryName: e.metadata.countryName } : {}),
+              ...(e.metadata?.city ? { city: e.metadata.city } : {}),
+              ...(e.metadata?.region ? { region: e.metadata.region } : {}),
+              ...(e.metadata?.location ? { location: e.metadata.location } : {}),
             },
           }));
         return sendJson(res, 200, {
@@ -3888,6 +4299,8 @@ export default async function handler(req: any, res: any) {
           demo: sanitizeDemoForAdmin(demo, analyticsMap),
           auditLog: store.auditLog.filter((a) => a.demoId === id).slice(0, 50),
           recentEvents,
+          notificationSettings: store.notificationSettings,
+          telegramConfigured: isVercelDemoTelegramConfigured(),
         });
       }
 

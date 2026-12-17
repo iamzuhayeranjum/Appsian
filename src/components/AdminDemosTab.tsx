@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Ban,
   BarChart3,
+  Bell,
+  BellOff,
   Check,
   Clock,
   Copy,
@@ -12,6 +14,7 @@ import {
   Globe,
   History,
   Lock,
+  MapPin,
   Mic,
   Monitor,
   MousePointerClick,
@@ -20,25 +23,33 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Smartphone,
   Tablet,
   Trash2,
 } from 'lucide-react';
+import { countryCodeToFlagEmoji } from '../lib/calculatorTracking';
 import { VOICE_DEMO_PROVIDERS } from '../lib/voiceDemo/providerRegistry';
 import {
+  DEFAULT_DEMO_NOTIFICATION_SETTINGS,
   createAdminDemo,
   createEmptyDemoFormInput,
   deleteAdminDemo,
   getAdminDemoDetail,
+  getAdminDemoNotificationSettings,
   getDefaultBookingCtaUrl,
   publishAdminDemo,
   revokeAdminDemo,
+  sendAdminDemoTestTelegram,
+  setAdminDemoTelegramMuted,
   slugifyDemoBusinessName,
   unpublishAdminDemo,
   updateAdminDemo,
+  updateAdminDemoNotificationSettings,
   validateDemoSlugClient,
   type DemoFormInput,
+  type DemoNotificationSettings,
   type SanitizedAdminDemo,
   type VoiceDemoAuditRecord,
   type VoiceDemoEventRecord,
@@ -221,10 +232,36 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
   const [eventFilter, setEventFilter] = useState<'views' | 'all'>('views');
   const [confirmAction, setConfirmAction] = useState<'revoke' | 'delete' | null>(null);
 
+  const [notificationSettings, setNotificationSettings] = useState<DemoNotificationSettings>(
+    DEFAULT_DEMO_NOTIFICATION_SETTINGS
+  );
+  const [telegramConfigured, setTelegramConfigured] = useState<boolean | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [testTelegramBusy, setTestTelegramBusy] = useState(false);
+  const [muteBusy, setMuteBusy] = useState(false);
+  const [mutedOverrides, setMutedOverrides] = useState<Record<string, boolean>>({});
+
   const selectedDemo = useMemo(
     () => (selectedId ? demos.find((d) => d.id === selectedId) || null : null),
     [demos, selectedId]
   );
+
+  const isDemoMuted = (demo: SanitizedAdminDemo): boolean =>
+    demo.id in mutedOverrides ? mutedOverrides[demo.id] : Boolean(demo.telegramAlertsMuted);
+
+  const loadNotificationSettings = async () => {
+    try {
+      const res = await getAdminDemoNotificationSettings();
+      setNotificationSettings(res.settings);
+      setTelegramConfigured(res.telegramConfigured);
+    } catch {
+      // Leave current state intact on transient error
+    }
+  };
+
+  useEffect(() => {
+    void loadNotificationSettings();
+  }, []);
 
   // Keep form synced when selecting an existing demo or deleting it
   useEffect(() => {
@@ -247,6 +284,14 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
       setForm(demoToFormInput(detail.demo));
       setSelectedAudit(detail.auditLog);
       setRecentEvents(detail.recentEvents);
+      setNotificationSettings(detail.notificationSettings);
+      setTelegramConfigured(detail.telegramConfigured);
+      setMutedOverrides((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     } catch {
       if (fallbackDemo) {
         setSelectedAudit(auditLog.filter((a) => a.demoId === fallbackDemo.id));
@@ -268,9 +313,65 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
   };
 
   const handleRefreshAll = async () => {
-    await onRefresh();
+    await Promise.all([onRefresh(), loadNotificationSettings()]);
     if (selectedId) {
       await loadDemoDetail(selectedId);
+    }
+  };
+
+  const handleUpdateNotificationSettings = async (
+    patch: Partial<Pick<DemoNotificationSettings, 'telegramEnabled' | 'notifyOnView' | 'notifyOnPlay'>>,
+    successMsg?: string
+  ) => {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    try {
+      const res = await updateAdminDemoNotificationSettings(patch);
+      setNotificationSettings(res.settings);
+      setTelegramConfigured(res.telegramConfigured);
+      if (successMsg) onToast(successMsg);
+    } catch (err: any) {
+      onToast(err?.message || 'Failed to update Telegram notification settings.');
+    } finally {
+      setNotifBusy(false);
+    }
+  };
+
+  const handleToggleDemoMuted = async (demo: SanitizedAdminDemo) => {
+    if (muteBusy) return;
+    const nextMuted = !isDemoMuted(demo);
+    setMuteBusy(true);
+    setMutedOverrides((prev) => ({ ...prev, [demo.id]: nextMuted }));
+    try {
+      await setAdminDemoTelegramMuted(demo.id, nextMuted);
+      onToast(
+        nextMuted
+          ? `Telegram alerts muted for ${demo.businessName}.`
+          : `Telegram alerts enabled for ${demo.businessName}.`
+      );
+      await onRefresh();
+    } catch (err: any) {
+      setMutedOverrides((prev) => {
+        const next = { ...prev };
+        delete next[demo.id];
+        return next;
+      });
+      onToast(err?.message || 'Failed to update demo alert preference.');
+    } finally {
+      setMuteBusy(false);
+    }
+  };
+
+  const handleSendTestTelegram = async () => {
+    if (testTelegramBusy) return;
+    setTestTelegramBusy(true);
+    try {
+      await sendAdminDemoTestTelegram();
+      onToast('Test Telegram alert sent.');
+    } catch (err: any) {
+      onToast(err?.message || 'Could not send test Telegram alert.');
+    } finally {
+      setTestTelegramBusy(false);
     }
   };
 
@@ -598,8 +699,13 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                     </p>
 
                     <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px] text-[#6B7280]">
-                      <span className="uppercase tracking-wide font-medium text-[#4B5563]">
-                        {d.provider}
+                      <span className="inline-flex items-center gap-1.5 uppercase tracking-wide font-medium text-[#4B5563]">
+                        <span>{d.provider}</span>
+                        {notificationSettings.telegramEnabled && isDemoMuted(d) && (
+                          <span title="Telegram alerts muted for this demo" className="text-[#9CA3AF]">
+                            <BellOff size={11} />
+                          </span>
+                        )}
                       </span>
                       <span className="truncate">
                         {d.analytics.lastViewedAt
@@ -607,6 +713,12 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                           : `Updated ${formatDateTime(d.updatedAt)}`}
                       </span>
                     </div>
+                    {d.analytics.lastLocation && (
+                      <div className="mt-1 flex items-center gap-1 text-[11px] text-[#6B7280] truncate">
+                        <span>{countryCodeToFlagEmoji(d.analytics.lastCountryCode || '')}</span>
+                        <span className="truncate">{d.analytics.lastLocation}</span>
+                      </div>
+                    )}
                   </button>
                 );
               })
@@ -1106,6 +1218,9 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
           {selectedDemo && (() => {
             const viewEvents = recentEvents.filter((ev) => ev.eventType === 'page_view');
             const displayedEvents = eventFilter === 'views' ? viewEvents : recentEvents;
+            const topLocations = selectedDemo.analytics.topLocations || [];
+            const demoMuted = isDemoMuted(selectedDemo);
+            const tgEnabled = notificationSettings.telegramEnabled;
             return (
               <div className="bg-white rounded-[22px] border border-black/[0.06] p-5 sm:p-6 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1127,10 +1242,15 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                               selectedDemo.analytics.lastViewedAt
                             )})`
                           : 'Never'}
+                        {selectedDemo.analytics.lastLocation
+                          ? ` · ${countryCodeToFlagEmoji(
+                              selectedDemo.analytics.lastCountryCode || ''
+                            )} ${selectedDemo.analytics.lastLocation}`
+                          : ''}
                       </span>
                     </span>
                     <span className="hidden sm:inline text-black/15">|</span>
-                    <span>Anonymous counters · No visitor PII or audio recorded</span>
+                    <span>Approximate location only · No visitor IPs or audio recorded</span>
                   </div>
                 </div>
 
@@ -1178,6 +1298,162 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                       </div>
                     );
                   })}
+                </div>
+
+                {/* Telegram Notifications Control */}
+                <div className="rounded-[14px] bg-[#F5F6F8] border border-black/[0.05] p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <div
+                        className={`w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0 ${
+                          tgEnabled && !demoMuted
+                            ? 'bg-[#E8FAF1] text-[#0F7A5A]'
+                            : 'bg-white text-[#6B7280] border border-black/[0.06]'
+                        }`}
+                      >
+                        {tgEnabled && !demoMuted ? <Bell size={15} /> : <BellOff size={15} />}
+                      </div>
+                      <div>
+                        <p className="text-[13.5px] font-semibold text-[#111827]">
+                          Telegram Notifications
+                        </p>
+                        <p className="text-[12px] text-[#5B5F68]">
+                          Receive instant alerts in Telegram when prospects view or play live demos.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleSendTestTelegram()}
+                        disabled={testTelegramBusy || telegramConfigured === false}
+                        className="h-[32px] px-3 rounded-[8px] bg-white border border-black/10 text-[12px] font-medium text-[#374151] hover:bg-gray-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <Send size={12} />
+                        <span>{testTelegramBusy ? 'Sending…' : 'Send Test'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={tgEnabled}
+                        aria-label="Enable Telegram demo notifications"
+                        disabled={notifBusy}
+                        onClick={() =>
+                          void handleUpdateNotificationSettings(
+                            { telegramEnabled: !tgEnabled },
+                            !tgEnabled
+                              ? 'Telegram demo alerts enabled.'
+                              : 'Telegram demo alerts paused.'
+                          )
+                        }
+                        className={`relative inline-flex h-[26px] w-[46px] items-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                          tgEnabled ? 'bg-[#0F7A5A]' : 'bg-black/20'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-[20px] w-[20px] transform rounded-full bg-white shadow-xs transition-transform ${
+                            tgEnabled ? 'translate-x-[23px]' : 'translate-x-[3px]'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-black/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-[12.5px]">
+                    <div
+                      className={`flex flex-wrap items-center gap-4 ${
+                        tgEnabled ? 'text-[#111827]' : 'text-[#6B7280]'
+                      }`}
+                    >
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={notificationSettings.notifyOnView}
+                          disabled={notifBusy}
+                          onChange={(e) =>
+                            void handleUpdateNotificationSettings({
+                              notifyOnView: e.target.checked,
+                            })
+                          }
+                          className="h-4 w-4 rounded border-black/20 accent-[#3555F0] cursor-pointer"
+                        />
+                        <span>When demo is viewed</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={notificationSettings.notifyOnPlay}
+                          disabled={notifBusy}
+                          onChange={(e) =>
+                            void handleUpdateNotificationSettings({
+                              notifyOnPlay: e.target.checked,
+                            })
+                          }
+                          className="h-4 w-4 rounded border-black/20 accent-[#3555F0] cursor-pointer"
+                        />
+                        <span>When demo is played</span>
+                      </label>
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-[#4B5563] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={demoMuted}
+                        disabled={muteBusy}
+                        onChange={() => void handleToggleDemoMuted(selectedDemo)}
+                        className="h-4 w-4 rounded border-black/20 accent-[#0A0A0A] cursor-pointer"
+                      />
+                      <span>Mute alerts for this demo</span>
+                    </label>
+                  </div>
+
+                  {telegramConfigured === false && (
+                    <div className="rounded-[10px] bg-amber-50 border border-amber-200 px-3 py-2 text-[12px] text-amber-900">
+                      Telegram is not configured on this server yet. Add{' '}
+                      <span className="font-mono font-medium">TELEGRAM_BOT_TOKEN</span> and{' '}
+                      <span className="font-mono font-medium">TELEGRAM_CHAT_ID</span> to your
+                      environment variables to deliver alerts.
+                    </div>
+                  )}
+                </div>
+
+                {/* Visitor Locations Breakdown */}
+                <div className="rounded-[14px] bg-[#F9FAFB] border border-black/[0.05] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#6B7280]">
+                      <MapPin size={13} className="text-[#3555F0]" />
+                      <span>Visitor Locations</span>
+                    </div>
+                    {topLocations.length > 0 && (
+                      <span className="text-[11.5px] text-[#6B7280]">
+                        Top {topLocations.length} by page views
+                      </span>
+                    )}
+                  </div>
+
+                  {topLocations.length === 0 ? (
+                    <p className="text-[12.5px] text-[#6B7280]">
+                      Location breakdown will appear here as new demo views are recorded.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {topLocations.map((item) => (
+                        <div
+                          key={`${item.countryCode}-${item.location}`}
+                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-[10px] bg-white border border-black/[0.07] text-[12.5px]"
+                        >
+                          <span>{countryCodeToFlagEmoji(item.countryCode)}</span>
+                          <span className="text-[#111827] font-medium">{item.location}</span>
+                          <span className="text-[#6B7280] font-semibold tabular-nums">
+                            {item.count}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* View & Interaction Timestamps */}
@@ -1241,6 +1517,9 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                             : device === 'Tablet'
                             ? Tablet
                             : Monitor;
+                        const evLocation =
+                          ev.metadata?.location || ev.metadata?.countryName || '';
+                        const evCountryCode = ev.metadata?.countryCode || '';
                         return (
                           <div
                             key={ev.id}
@@ -1253,6 +1532,13 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
                                 <EventIcon size={11} />
                                 <span>{meta.label}</span>
                               </span>
+
+                              {evLocation && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[7px] text-[11px] font-medium bg-white text-[#374151] border border-black/[0.07]">
+                                  <span>{countryCodeToFlagEmoji(evCountryCode)}</span>
+                                  <span>{evLocation}</span>
+                                </span>
+                              )}
 
                               {device && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[7px] text-[11px] font-medium bg-white text-[#4B5563] border border-black/[0.07]">
@@ -1308,22 +1594,93 @@ export const AdminDemosTab: React.FC<AdminDemosTabProps> = ({
             );
           })()}
 
-          {/* Global Demo Readiness Hint when creating new demo */}
+          {/* Global Demo Readiness Hint & Telegram Toggle when creating new demo */}
           {!selectedDemo && (
-            <div className="bg-white rounded-[22px] border border-black/[0.06] p-5 flex items-start gap-3">
-              <div className="w-9 h-9 rounded-[10px] bg-[#EEF4FF] text-[#3555F0] flex items-center justify-center shrink-0">
-                <Mic size={17} />
+            <div className="space-y-4">
+              <div className="bg-white rounded-[22px] border border-black/[0.06] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 ${
+                      notificationSettings.telegramEnabled
+                        ? 'bg-[#E8FAF1] text-[#0F7A5A]'
+                        : 'bg-[#F5F6F8] text-[#6B7280]'
+                    }`}
+                  >
+                    {notificationSettings.telegramEnabled ? (
+                      <Bell size={16} />
+                    ) : (
+                      <BellOff size={16} />
+                    )}
+                  </div>
+                  <div className="text-[13px] text-[#5B5F68]">
+                    <p className="font-semibold text-[#111827]">Telegram Demo Alerts</p>
+                    <p className="mt-0.5">
+                      {notificationSettings.telegramEnabled
+                        ? 'Alerts are active for all demos (select any demo to mute it individually).'
+                        : 'Turn on to get notified in Telegram whenever someone views or plays a demo.'}
+                    </p>
+                    {telegramConfigured === false && (
+                      <p className="mt-1 text-[12px] text-amber-800">
+                        Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in server environment
+                        variables to deliver alerts.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleSendTestTelegram()}
+                    disabled={testTelegramBusy || telegramConfigured === false}
+                    className="h-[32px] px-3 rounded-[8px] bg-white border border-black/10 text-[12px] font-medium text-[#374151] hover:bg-gray-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send size={12} />
+                    <span>{testTelegramBusy ? 'Sending…' : 'Send Test'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={notificationSettings.telegramEnabled}
+                    aria-label="Enable Telegram demo notifications"
+                    disabled={notifBusy}
+                    onClick={() =>
+                      void handleUpdateNotificationSettings(
+                        { telegramEnabled: !notificationSettings.telegramEnabled },
+                        !notificationSettings.telegramEnabled
+                          ? 'Telegram demo alerts enabled.'
+                          : 'Telegram demo alerts paused.'
+                      )
+                    }
+                    className={`relative inline-flex h-[26px] w-[46px] items-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                      notificationSettings.telegramEnabled ? 'bg-[#0F7A5A]' : 'bg-black/20'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[20px] w-[20px] transform rounded-full bg-white shadow-xs transition-transform ${
+                        notificationSettings.telegramEnabled
+                          ? 'translate-x-[23px]'
+                          : 'translate-x-[3px]'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
-              <div className="text-[13px] text-[#5B5F68] leading-relaxed">
-                <p className="font-semibold text-[#111827]">
-                  How browser voice demos stay safe & authentic
-                </p>
-                <p className="mt-1">
-                  Public demo pages connect directly from the prospect’s browser microphone to
-                  your configured AI assistant via Vapi (Public Key) or Retell AI (server-minted
-                  short-lived web call token or Retell Public Key). Private server keys remain
-                  encrypted on the server and are never exposed on public pages.
-                </p>
+
+              <div className="bg-white rounded-[22px] border border-black/[0.06] p-5 flex items-start gap-3">
+                <div className="w-9 h-9 rounded-[10px] bg-[#EEF4FF] text-[#3555F0] flex items-center justify-center shrink-0">
+                  <Mic size={17} />
+                </div>
+                <div className="text-[13px] text-[#5B5F68] leading-relaxed">
+                  <p className="font-semibold text-[#111827]">
+                    How browser voice demos stay safe & authentic
+                  </p>
+                  <p className="mt-1">
+                    Public demo pages connect directly from the prospect’s browser microphone to
+                    your configured AI assistant via Vapi (Public Key) or Retell AI (server-minted
+                    short-lived web call token or Retell Public Key). Private server keys remain
+                    encrypted on the server and are never exposed on public pages.
+                  </p>
+                </div>
               </div>
             </div>
           )}
